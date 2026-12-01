@@ -5,13 +5,11 @@ import { EmptyState, StatusBadge } from '../components/ui';
 import { ArrowRight, ClipboardList, FolderKanban, ShieldCheck, Clock3 } from '../components/icons';
 import { selectMyTasks, taskLabels, isTaskOverdue } from '../taskDomain';
 import { selectProjects, getProjectSummary } from '../projectSelectors';
-import { personName } from '../personnelDomain';
 import './workspace-pages.css';
 
 export default function DashboardPage({ appState, navigate, onOpenTask, onOpenProject }) {
   const tasks = selectMyTasks(appState, { actorId: appState.actorId });
   const projects = selectProjects(appState, { actorId: appState.actorId });
-  const overdue = tasks.filter(task => isTaskOverdue(task)).length;
   const stats = [
     ['我的待办', tasks.length, '项', ClipboardList, 'tasks'],
     ['参与项目', projects.length, '个', FolderKanban, 'projects'],
@@ -19,7 +17,7 @@ export default function DashboardPage({ appState, navigate, onOpenTask, onOpenPr
     ['需重新确认', tasks.filter(t => t.kind === 'recheck').length, '项', Clock3, 'tasks'],
   ];
   return <div className="workspace-page rfq-dashboard">
-    <PageHeading title="工作台" description={<>{personName(appState, appState.actorId)}，当前有 {tasks.length} 项待办{overdue > 0 && <>，其中 {overdue} 项已逾期</>}。</>}
+    <PageHeading title="工作台"
       actions={<UiButton className="btn btn-primary" onClick={() => navigate('tasks')}>处理待办 <ArrowRight/></UiButton>}/>
     <div className="dashboard-summary" aria-label="工作概览">
       {stats.map(([label, count, unit, Icon, page]) => <button className="dashboard-metric" key={label} onClick={() => navigate(page)}>
@@ -27,6 +25,7 @@ export default function DashboardPage({ appState, navigate, onOpenTask, onOpenPr
         <span className="dashboard-metric-value">{count}<small>{unit}</small></span>
       </button>)}
     </div>
+    <div className="rfq-dashboard-columns">
     <section className="panel">
       <div className="workspace-panel-heading"><h2>优先处理</h2><UiButton className="text-link" onClick={() => navigate('tasks')}>查看全部 <ArrowRight size={13}/></UiButton></div>
       {tasks.slice(0, 5).map(task => <div className={'workspace-todo' + (isTaskOverdue(task) ? ' is-overdue' : '')} key={task.id}>
@@ -53,5 +52,6 @@ export default function DashboardPage({ appState, navigate, onOpenTask, onOpenPr
       })}</div>
       {!projects.length && <EmptyState title="当前没有项目" description="新建 RFQ 后即可在这里查看进度。"/>}
     </section>
+    </div>
   </div>;
 }

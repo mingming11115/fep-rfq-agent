@@ -9,8 +9,8 @@ export default function ThemeBridge({ children }) {
     '--blue': token.colorPrimary, '--color-primary': token.colorPrimary,
     '--border': token.colorBorderSecondary, '--color-border': token.colorBorderSecondary,
     '--text': token.colorText, '--color-text': token.colorText,
-    '--muted': token.colorTextDescription, '--color-text-secondary': token.colorTextSecondary,
-    '--text-secondary': token.colorTextSecondary, '--bg': token.colorBgLayout,
+    '--muted': '#6b7785', '--color-text-secondary': '#4e5969',
+    '--text-secondary': '#4e5969', '--bg': token.colorBgLayout,
     '--surface': token.colorBgContainer,
   }}>{children}</div>;
 }

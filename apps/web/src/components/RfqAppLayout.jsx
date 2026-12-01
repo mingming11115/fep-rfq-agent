@@ -25,7 +25,7 @@ export default function RfqAppLayout({ navigation, activeNav, icons, collapsed, 
   });
   return <div className="rfq-pro-shell">
     <ProLayout className="rfq-pro-layout" title="RFQ" logo={<span className="brand-mark">R</span>}
-      layout="mix" splitMenus={false} fixSiderbar fixedHeader headerHeight={64} siderWidth={218} breakpoint={isDetail ? false : undefined}
+      layout="mix" splitMenus={false} fixSiderbar fixedHeader headerHeight={64} siderWidth={190} breakpoint={isDetail ? false : undefined}
       collapsed={mobile ? mobileCollapsed : collapsed} onCollapse={mobile ? setMobileCollapsed : onCollapse} location={{ pathname: '/' + activeNav }}
       menuDataRender={() => menu} onMenuHeaderClick={onHome} menu={{ autoClose: false }}
       menuItemRender={(item, dom) => <button type="button" className="rfq-layout-menu-button" data-testid={'nav-' + item.key}

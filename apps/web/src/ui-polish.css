@@ -1,9 +1,12 @@
 /* Product hierarchy and layout; base controls retain the antd theme. */
-.rfq-theme{--motion-fast:150ms;--motion-normal:180ms;--motion-ease:cubic-bezier(.2,0,0,1)}
+.rfq-theme{--motion-fast:150ms;--motion-normal:180ms;--motion-ease:cubic-bezier(.2,0,0,1);line-height:1.7}
+.rfq-theme :is(p,small,.muted,.rfq-table-meta,.ant-typography){line-height:1.7}
+.rfq-theme :is(.rfq-table-meta,.dashboard-project-name>small){margin-top:8px}
 .rfq-pro-shell .rfq-layout-content{padding-bottom:24px}
-.workspace-page{gap:20px}
+.workspace-page{gap:12px}
 .workspace-page>.panel{margin-bottom:0}
-.rfq-content-heading{margin-bottom:20px}
+.rfq-content-heading{margin-bottom:12px}
+.rfq-page-title{font-size:24px;line-height:1.35}
 .rfq-pro-shell .rfq-content-heading .ant-page-header-content{font-size:14px;color:var(--muted)}
 .rfq-query-form.ant-pro-query-filter{padding:20px 24px 12px}
 .rfq-query-form .ant-row{row-gap:12px!important}
@@ -70,3 +73,28 @@
 .kg-group-node{display:flex;align-items:center;gap:8px;min-width:0}
 .kg-group-node-name{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .ant-tag.kg-group-tag{flex:none;margin:0;padding:0 5px;border-color:transparent;border-radius:3px;background:#f2f3f5;color:var(--muted);font-size:11px;font-weight:400;line-height:16px}
+
+/* 工作台可读性：放大辅助字号、收紧行距（仅 dashboard；颜色/标题/区块间距已全局化） */
+.rfq-dashboard .dashboard-metric-label,
+.rfq-dashboard .dashboard-task-kind,
+.rfq-dashboard .dashboard-project-progress>span{font-size:15px}
+.rfq-dashboard .dashboard-project-name>small,
+.rfq-dashboard .dashboard-metric-value small,
+.rfq-dashboard .workspace-todo small{font-size:13px}
+.rfq-dashboard .dashboard-project-row{padding-block:14px;gap:18px}
+.rfq-dashboard .workspace-todo{padding-block:14px}
+
+/* 工作台双栏：优先处理 | 我的项目（窄屏回退单列） */
+.rfq-dashboard-columns{display:grid;grid-template-columns:3fr 2fr;gap:12px;align-items:start}
+.rfq-dashboard-columns>.panel{min-width:0;margin-bottom:0}
+.rfq-dashboard-columns .workspace-todo{gap:8px 12px;flex-wrap:wrap;padding-inline:16px}
+.rfq-dashboard-columns .dashboard-task-content{flex-basis:100%;min-width:0}
+.rfq-dashboard-columns .workspace-todo-deadline{margin-right:auto;font-size:13px}
+.rfq-dashboard-columns .dashboard-project-row{grid-template-columns:1fr auto;grid-template-areas:"name badge" "progress action";gap:10px 12px;padding:18px 16px}
+.rfq-dashboard-columns .dashboard-project-name{grid-area:name;line-height:1.7}
+.rfq-dashboard-columns .dashboard-project-name>small{margin-top:8px;line-height:1.7}
+.rfq-dashboard-columns .dashboard-project-row>.ant-tag{grid-area:badge;justify-self:end;margin:0}
+.rfq-dashboard-columns .dashboard-project-progress{grid-area:progress;max-width:none}
+.rfq-dashboard-columns .dashboard-project-row>.ant-btn{grid-area:action;white-space:nowrap;color:#fff;background:#1677ff;border-color:#1677ff;box-shadow:0 2px 4px #1677ff33}
+.rfq-dashboard-columns .dashboard-project-row>.ant-btn:hover{background:#4096ff;border-color:#4096ff;color:#fff}
+@media(max-width:1200px){.rfq-dashboard-columns{grid-template-columns:1fr}}

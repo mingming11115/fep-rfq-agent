@@ -44,7 +44,7 @@
 .rfq-pro-shell .ant-pro-page-container-children-container{margin:0!important;padding:0!important}
 .rfq-pro-shell .ant-pro-page-container-warp-page-header{background:transparent;padding:0}
 .rfq-pro-shell .ant-page-header{padding:18px 26px}
-.rfq-layout-content{padding:0 26px 20px;min-width:0}
+.rfq-layout-content{padding:0 16px 20px;min-width:0}
 .rfq-layout-detail{padding-top:18px}
 .rfq-layout-menu-button{border:0;background:transparent;text-align:left;color:inherit;padding:0;width:100%;font:inherit;cursor:pointer}
 .rfq-layout-menu-footer{display:block;font-size:14px;color:var(--text-secondary,#595959);padding:8px 16px}
@@ -129,3 +129,11 @@
  .rfq-content-heading .ant-page-header-heading-extra,.rfq-project-heading .ant-page-header-heading-extra{margin-left:0;max-width:100%}
  .rfq-content-heading .ant-page-header-heading-extra .ant-space,.rfq-project-heading .ant-page-header-heading-extra .ant-space{flex-wrap:wrap}
 }
+
+/* 项目列表可读性：加深浅灰文字、放大正文、收紧多余留白（仅作用于项目列表页） */
+.workspace-page .rfq-ant-table .ant-table-cell{font-size:15px;padding-block:10px}
+.workspace-page .rfq-ant-table .ant-table-thead>tr>th{color:#4e5969;font-weight:600;font-size:14px}
+.workspace-page .rfq-ant-table .ant-pro-table-list-toolbar-container{padding:10px 20px}
+.workspace-page .rfq-query-form.ant-pro-query-filter{padding:16px 24px}
+.workspace-page .rfq-table-meta{color:#4e5969;font-size:13px}
+.workspace-page .rfq-ant-table .ant-typography-secondary{color:#4e5969}
