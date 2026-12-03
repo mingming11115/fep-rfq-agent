@@ -1,0 +1,115 @@
+package com.naura.rfq.controller;
+
+import com.naura.rfq.common.api.ApiResponse;
+import com.naura.rfq.model.entity.EvalDataset;
+import com.naura.rfq.model.entity.EvalRun;
+import com.naura.rfq.security.CurrentUserHolder;
+import com.naura.rfq.service.EvalService;
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+@RestController
+@RequestMapping("/api/rfq/eval")
+@Slf4j
+public class EvalController {
+
+    @Autowired
+    private EvalService service;
+
+    @PostMapping("/datasets")
+    public ApiResponse<EvalService.DatasetView> create(@RequestParam String name,
+            @RequestParam String buId, @RequestParam(required = false) String projectId,
+            @RequestPart MultipartFile document, @RequestPart MultipartFile excel) {
+        try {
+            return ApiResponse.success(service.createDataset(CurrentUserHolder.require(), name, buId,
+                    projectId, document, excel));
+        } catch (Exception exception) {
+            log.error("Request failed in eval createDataset", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/datasets")
+    public ApiResponse<List<EvalDataset>> datasets(@RequestParam(required = false) String buId) {
+        try {
+            return ApiResponse.success(service.listDatasets(CurrentUserHolder.require(), buId));
+        } catch (Exception exception) {
+            log.error("Request failed in eval datasets", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/datasets/{id}")
+    public ApiResponse<EvalService.DatasetView> dataset(@PathVariable String id) {
+        try {
+            return ApiResponse.success(service.getDataset(CurrentUserHolder.require(), id));
+        } catch (Exception exception) {
+            log.error("Request failed in eval dataset", exception);
+            throw exception;
+        }
+    }
+
+    @DeleteMapping("/datasets/{id}")
+    public ApiResponse<Void> deleteDataset(@PathVariable String id) {
+        try {
+            service.deleteDataset(CurrentUserHolder.require(), id);
+            return ApiResponse.success(null);
+        } catch (Exception exception) {
+            log.error("Request failed in eval deleteDataset", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/default-config")
+    public ApiResponse<EvalService.DefaultConfig> defaultConfig() {
+        try {
+            return ApiResponse.success(service.defaultConfig());
+        } catch (Exception exception) {
+            log.error("Request failed in eval defaultConfig", exception);
+            throw exception;
+        }
+    }
+
+    /** 同步执行评测：抽取 + 应答生成可能耗时数分钟，前端以运行详情轮询兜底。 */
+    @PostMapping("/runs")
+    public ApiResponse<EvalRun> startRun(@RequestBody EvalService.RunRequest request) {
+        try {
+            return ApiResponse.success(service.startRun(CurrentUserHolder.require(), request));
+        } catch (Exception exception) {
+            log.error("Request failed in eval startRun", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/runs")
+    public ApiResponse<List<EvalRun>> runs(@RequestParam String datasetId,
+            @RequestParam(defaultValue = "20") int limit) {
+        try {
+            return ApiResponse.success(service.listRuns(CurrentUserHolder.require(), datasetId, limit));
+        } catch (Exception exception) {
+            log.error("Request failed in eval runs", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/runs/{id}")
+    public ApiResponse<EvalService.RunView> run(@PathVariable String id) {
+        try {
+            return ApiResponse.success(service.getRun(CurrentUserHolder.require(), id));
+        } catch (Exception exception) {
+            log.error("Request failed in eval run", exception);
+            throw exception;
+        }
+    }
+}

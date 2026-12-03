@@ -24,6 +24,13 @@ public class AccessGuard {
         }
     }
 
+    /** 模型评测观测是平台级能力，仅系统管理员可用。 */
+    public void requireSystemAdmin(CurrentUser user) {
+        if (!user.systemAdmin()) {
+            throw new BusinessException(403, "仅系统管理员可以访问模型评测");
+        }
+    }
+
     public void requireProject(CurrentUser user, Project project) {
         if (project == null) {
             throw new BusinessException(404, "项目不存在");

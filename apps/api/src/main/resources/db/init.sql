@@ -570,3 +570,76 @@ select distinct project.owner_id, project.bu_id, 1, 0, '', 1
 from project
 where project.stage <> 'CANCELLED' and project.owner_id is not null and project.owner_id <> ''
 on duplicate key update enabled = 1, can_confirm = 1;
+
+-- RFQ_EVAL_SCHEMA
+-- 模型观测/评测：评测集（原始文档 + 标准 Excel 标注）、评测运行（prompt/模型/阈值快照）、逐条评测结果。
+-- 每次运行独立保存配置快照，改 prompt 或换模型不影响已完成轮次，便于横向对比。
+create table if not exists eval_dataset (
+    id            varchar(64)  primary key,
+    name          varchar(200) not null,
+    bu_id         varchar(64)  not null,
+    project_id    varchar(64),
+    doc_name      varchar(255) not null,
+    doc_ref       varchar(500) not null,
+    doc_size      bigint       not null default 0,
+    doc_sha256    varchar(64),
+    case_count    int          not null default 0,
+    created_by    varchar(64),
+    created_at    timestamp    not null default current_timestamp
+);
+create index idx_eval_dataset_bu on eval_dataset (bu_id);
+
+create table if not exists eval_case (
+    id              varchar(64) primary key,
+    dataset_id      varchar(64) not null,
+    sort_order      int         not null default 0,
+    clause          longtext,
+    location        varchar(255),
+    expected_answer longtext,
+    constraint uk_eval_case unique (dataset_id, sort_order)
+);
+create index idx_eval_case_dataset on eval_case (dataset_id);
+
+create table if not exists eval_run (
+    id                varchar(64) primary key,
+    dataset_id        varchar(64) not null,
+    name              varchar(200),
+    prompt            longtext,
+    model             varchar(200),
+    endpoint          varchar(500),
+    thresholds_json   varchar(1000),
+    order_json        varchar(500),
+    status            varchar(24)  not null default 'running',
+    extract_recall    double,
+    extract_precision double,
+    answer_accuracy   double,
+    case_count        int          not null default 0,
+    hit_count         int          not null default 0,
+    answer_hit_count  int          not null default 0,
+    message           varchar(2000),
+    created_by        varchar(64),
+    started_at        timestamp    not null default current_timestamp,
+    finished_at       timestamp
+);
+create index idx_eval_run_dataset on eval_run (dataset_id, started_at desc);
+
+create table if not exists eval_result (
+    id                 varchar(64) primary key,
+    run_id             varchar(64) not null,
+    case_id            varchar(64),
+    sort_order         int         not null default 0,
+    clause             longtext,
+    location           varchar(255),
+    expected_answer    longtext,
+    extracted_text     longtext,
+    extract_similarity double,
+    extract_hit        boolean     not null default false,
+    conclusion         varchar(64),
+    actual_answer      longtext,
+    answer_similarity  double,
+    answer_hit         boolean     not null default false,
+    detail_json        text,
+    constraint uk_eval_result unique (run_id, sort_order)
+);
+create index idx_eval_result_run on eval_result (run_id);
+-- RFQ_EVAL_SCHEMA_END

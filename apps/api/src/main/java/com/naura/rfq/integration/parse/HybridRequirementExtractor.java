@@ -71,6 +71,9 @@ public class HybridRequirementExtractor implements RequirementExtractor {
     public record AnswerCandidate(int id, int rowIndex, int columnIndex, String header, String text) { }
     public record AnswerTarget(String id, String requirement, List<AnswerCandidate> candidates) { }
 
+    /** 评测页预填用的完整默认 system prompt（规则 + 输出格式）。 */
+    public static String defaultEvalPrompt() { return PROMPT; }
+
     @Override public String name() { return "hybrid-v1"; }
     @Override public List<ExtractedRequirement> extract(List<RawBlock> blocks) {
         return extractWithReport(blocks).requirements();
@@ -90,7 +93,19 @@ public class HybridRequirementExtractor implements RequirementExtractor {
      * @param documentName 客户文档名，仅用于日志；未知时传 null
      */
     public ExtractionResult extractWithReport(List<RawBlock> blocks, String parseRunId, String documentName) {
-        return extractWithReport(blocks, parseRunId, documentName, true);
+        return extractWithReport(blocks, parseRunId, documentName, true, null, null);
+    }
+
+    /**
+     * 评测专用入口：用本次实验自带的 prompt 与模型配置执行抽取，不改动全局配置、不影响生产链路。
+     *
+     * @param blocks        原始内容块
+     * @param promptOverride 本次实验的 system prompt；为空时用默认提示词
+     * @param llmOverride   本次实验的模型配置（model/url/apiKey/超时）；非空时绕过全局总开关
+     */
+    public ExtractionResult extractForEval(List<RawBlock> blocks, String promptOverride,
+            ParseIntegrationProperties.Llm llmOverride) {
+        return extractWithReport(blocks, null, null, true, promptOverride, llmOverride);
     }
 
     /** DOCX 未走 Markdown 抽取时只做规则抽取；模型总结分支已下线。 */
@@ -211,15 +226,22 @@ public class HybridRequirementExtractor implements RequirementExtractor {
 
     private ExtractionResult extractWithReport(List<RawBlock> blocks, String parseRunId, String documentName,
             boolean fallbackToRules) {
-        var config = properties.getLlm();
-        if (!properties.llmEnabled()) {
+        return extractWithReport(blocks, parseRunId, documentName, fallbackToRules, null, null);
+    }
+
+    private ExtractionResult extractWithReport(List<RawBlock> blocks, String parseRunId, String documentName,
+            boolean fallbackToRules, String promptOverride, ParseIntegrationProperties.Llm llmOverride) {
+        var config = llmOverride != null ? llmOverride : properties.getLlm();
+        boolean enabled = llmOverride != null || properties.llmEnabled();
+        if (!enabled) {
             log.info("document.parse.llm.skipped 未启用模型抽取，仅按规则抽取 documentName={} parseRunId={} reason=disabled",
                     label(documentName), parseRunId);
             return new ExtractionResult(fallbackToRules ? rules.extract(blocks) : List.of(), rules.name(), List.of());
         }
         List<String> issues = new ArrayList<>();
         // The model-only caller enriches historical clauses already linked to individual blocks.
-        String prompt = fallbackToRules ? PROMPT : PROMPT + HISTORY_CONTEXT;
+        String prompt = promptOverride != null && !promptOverride.isBlank()
+                ? promptOverride : (fallbackToRules ? PROMPT : PROMPT + HISTORY_CONTEXT);
         List<RawBlock> readable = blocks.stream().filter(b -> b.hasText() && !RawBlock.IMAGE.equals(b.type())).toList();
         if (readable.isEmpty()) {
             log.info("document.parse.llm.skipped 没有可解析的内容块 documentName={} parseRunId={} blocks={} reason=no_readable_blocks",

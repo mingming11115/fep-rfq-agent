@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.naura.rfq.mapper.EvalMapper">
+
+    <sql id="datasetColumns">id, name, bu_id, project_id, doc_name, doc_ref, doc_size, doc_sha256,
+        case_count, created_by, created_at</sql>
+
+    <select id="listDatasets" resultType="com.naura.rfq.model.entity.EvalDataset">
+        select <include refid="datasetColumns"/> from eval_dataset
+        <where>
+            <if test="buId != null and buId != '' and !includeAllBu">bu_id = #{buId}</if>
+        </where>
+        order by created_at desc
+    </select>
+
+    <select id="findDataset" resultType="com.naura.rfq.model.entity.EvalDataset">
+        select <include refid="datasetColumns"/> from eval_dataset where id = #{id}
+    </select>
+
+    <insert id="insertDataset">
+        insert into eval_dataset (id, name, bu_id, project_id, doc_name, doc_ref, doc_size, doc_sha256,
+                                  case_count, created_by, created_at)
+        values (#{id}, #{name}, #{buId}, #{projectId}, #{docName}, #{docRef}, #{docSize}, #{docSha256},
+                #{caseCount}, #{createdBy}, #{createdAt})
+    </insert>
+
+    <delete id="deleteDataset">delete from eval_dataset where id = #{id}</delete>
+
+    <select id="listCases" resultType="com.naura.rfq.model.entity.EvalCase">
+        select id, dataset_id, sort_order, clause, location, expected_answer
+        from eval_case where dataset_id = #{datasetId} order by sort_order
+    </select>
+
+    <insert id="insertCase">
+        insert into eval_case (id, dataset_id, sort_order, clause, location, expected_answer)
+        values (#{id}, #{datasetId}, #{sortOrder}, #{clause}, #{location}, #{expectedAnswer})
+    </insert>
+
+    <delete id="deleteCases">delete from eval_case where dataset_id = #{datasetId}</delete>
+
+    <select id="listRuns" resultType="com.naura.rfq.model.entity.EvalRun">
+        select id, dataset_id, name, prompt, model, endpoint, thresholds_json, order_json, status,
+               extract_recall, extract_precision, answer_accuracy, case_count, hit_count,
+               answer_hit_count, message, created_by, started_at, finished_at
+        from eval_run where dataset_id = #{datasetId} order by started_at desc limit #{limit}
+    </select>
+
+    <select id="findRun" resultType="com.naura.rfq.model.entity.EvalRun">
+        select id, dataset_id, name, prompt, model, endpoint, thresholds_json, order_json, status,
+               extract_recall, extract_precision, answer_accuracy, case_count, hit_count,
+               answer_hit_count, message, created_by, started_at, finished_at
+        from eval_run where id = #{id}
+    </select>
+
+    <insert id="insertRun">
+        insert into eval_run (id, dataset_id, name, prompt, model, endpoint, thresholds_json, order_json,
+                              status, case_count, created_by, started_at)
+        values (#{id}, #{datasetId}, #{name}, #{prompt}, #{model}, #{endpoint}, #{thresholdsJson}, #{orderJson},
+                #{status}, #{caseCount}, #{createdBy}, #{startedAt})
+    </insert>
+
+    <update id="updateRun">
+        update eval_run set status = #{status}, extract_recall = #{extractRecall},
+            extract_precision = #{extractPrecision}, answer_accuracy = #{answerAccuracy},
+            hit_count = #{hitCount}, answer_hit_count = #{answerHitCount}, message = #{message},
+            finished_at = #{finishedAt}
+        where id = #{id}
+    </update>
+
+    <select id="listResults" resultType="com.naura.rfq.model.entity.EvalResult">
+        select id, run_id, case_id, sort_order, clause, location, expected_answer, extracted_text,
+               extract_similarity, extract_hit, conclusion, actual_answer, answer_similarity,
+               answer_hit, detail_json
+        from eval_result where run_id = #{runId} order by sort_order
+    </select>
+
+    <insert id="insertResult">
+        insert into eval_result (id, run_id, case_id, sort_order, clause, location, expected_answer,
+                                 extracted_text, extract_similarity, extract_hit, conclusion, actual_answer,
+                                 answer_similarity, answer_hit, detail_json)
+        values (#{id}, #{runId}, #{caseId}, #{sortOrder}, #{clause}, #{location}, #{expectedAnswer},
+                #{extractedText}, #{extractSimilarity}, #{extractHit}, #{conclusion}, #{actualAnswer},
+                #{answerSimilarity}, #{answerHit}, #{detailJson})
+    </insert>
+</mapper>
