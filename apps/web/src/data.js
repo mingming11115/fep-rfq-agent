@@ -14,6 +14,7 @@ export const NAV_ITEMS = [
   { key: 'knowledge', label: '知识库', section: '全局' },
   { key: 'history', label: '历史 RFQ', section: '全局' },
   { key: 'audit', label: '审计记录', section: '管理' },
+  { key: 'eval', label: '模型评测观测', section: '管理' },
   { key: 'admin', label: '系统配置与运维', section: '管理' },
 ];
 export const PRIMARY_NAV=[{key:'dashboard',label:'工作台'},{key:'projects',label:'我的 RFQ'},{key:'tasks',label:'任务中心'},{key:'admin',label:'管理后台'}];

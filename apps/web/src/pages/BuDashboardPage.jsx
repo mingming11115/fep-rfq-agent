@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {Alert,Button,Result,Segmented,Select,Space,Tabs,Tag,theme} from 'antd';
+import {Button,Result,Segmented,Select,Tabs,theme} from 'antd';
 import {PageHeading} from '../components/AntContent';
 import {BuStatisticCard} from '../components/BuDashboardCards';
 import {Activity,ClipboardList,Clock3,FolderKanban,SlidersHorizontal} from '../components/icons';
@@ -30,12 +30,11 @@ export default function BuDashboardPage({appState:state,onSelectBu,navigate}){
   {label:'待办任务',value:stats.pendingTasks,unit:'项',note:<span className={stats.overdueTasks>0?'bu-attention':undefined}>{`其中 ${stats.overdueTasks} 项已逾期`}</span>,Icon:ClipboardList,filter:'pending',tone:'violet'},
  ];
  return <div className="bu-dashboard" style={{'--bu-primary':token.colorPrimary,'--bu-danger':token.colorError,'--bu-danger-bg':token.colorErrorBg,'--bu-text':token.colorText,'--bu-muted':token.colorTextSecondary,'--bu-border':token.colorBorderSecondary,'--bu-fill':token.colorFillAlter}}>
-  <PageHeading title="BU看板" description="项目交付、审批效率与团队负荷" actions={<div className="bu-dashboard-actions">
+  <PageHeading title="BU看板" actions={<div className="bu-dashboard-actions">
    {!databaseBacked&&<Segmented aria-label="看板数据" value={dataMode} options={[{label:'模拟数据',value:'sample'},{label:'当前数据',value:'current'}]} onChange={value=>{reset();setDataMode(value);}}/>}
    <Select aria-label="看板BU" value={bu.id} options={bus.map(b=>({value:b.id,label:b.name}))} onChange={value=>{reset();onSelectBu(value);}}/>
    <Button type="primary" icon={<SlidersHorizontal size={15}/>} onClick={()=>navigate('bu-admin')}>BU人员与规则</Button>
   </div>}/>
-  <Alert className="bu-data-notice" type={isMock?'info':'success'} showIcon message={<Space wrap><Tag color={isMock?'blue':'green'}>{isMock?'模拟数据':'当前数据'}</Tag><span>{isMock?'模拟项目仅用于看板，可切换当前数据查看实际进度。':`${bu.name} · 根据已保存的项目与任务统计`}</span></Space>}/>
   <div className="bu-metric-grid bu-dashboard-stats">{cards.map(card=><BuStatisticCard key={card.filter} {...card} selected={activeTab==='projects'&&filters.focus===card.filter} onFilter={()=>filterProjects(card.filter)}/>)}</div>
   <Tabs animated={{ inkBar:true, tabPane:true }} className="bu-dashboard-tabs" activeKey={activeTab} onChange={setActiveTab} items={[
    {key:'approval',label:'审批分析',children:<BuApprovalPanel key={dataMode} data={approval} onPeriodChange={setApprovalPeriodDays} onConfigureProject={isMock?null:id=>navigate('bu-admin',null,{projectId:id})}/>},
