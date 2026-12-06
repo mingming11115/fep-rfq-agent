@@ -60,6 +60,16 @@ public class EvalController {
         }
     }
 
+    @GetMapping("/datasets/{id}/document-preview")
+    public ApiResponse<EvalService.DocPreview> documentPreview(@PathVariable String id) {
+        try {
+            return ApiResponse.success(service.previewDocument(CurrentUserHolder.require(), id));
+        } catch (Exception exception) {
+            log.error("Request failed in eval documentPreview", exception);
+            throw exception;
+        }
+    }
+
     @DeleteMapping("/datasets/{id}")
     public ApiResponse<Void> deleteDataset(@PathVariable String id) {
         try {

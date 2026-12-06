@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.naura.rfq.mapper.MonitorMapper">
+
+    <!-- 项目总量 / 活跃 / 归档 / 阶段分布 -->
+    <select id="projectStats" resultType="map">
+        select count(*) as total,
+               sum(case when stage &lt;&gt; 'CANCELLED' then 1 else 0 end) as active,
+               sum(case when stage = 'CANCELLED' then 1 else 0 end) as archived,
+               sum(case when updated_at &gt;= date_sub(now(), interval 7 day) then 1 else 0 end) as active7d
+        from project
+    </select>
+
+    <select id="stageDistribution" resultType="map">
+        select stage as name, count(*) as value
+        from project
+        group by stage
+        order by value desc
+    </select>
+
+    <select id="requirementStats" resultType="map">
+        select count(*) as total,
+               sum(case when extraction_status &lt;&gt; 'EXCLUDED' then 1 else 0 end) as visible,
+               sum(case when extraction_status = 'EXCLUDED' then 1 else 0 end) as excluded
+        from requirement
+    </select>
+
+    <!-- 解析任务总量 / 成功 / 失败 / 进行中 / 成功率 / 平均耗时 -->
+    <select id="runStats" resultType="map">
+        select count(*) as total,
+               sum(case when status in ('COMPLETED', 'PARTIAL') then 1 else 0 end) as success,
+               sum(case when status = 'FAILED' then 1 else 0 end) as failed,
+               sum(case when status = 'RUNNING' then 1 else 0 end) as running,
+               sum(case when started_at &gt;= date_sub(now(), interval 7 day) then 1 else 0 end) as last7d,
+               round(avg(timestampdiff(second, started_at, finished_at)), 1) as avgSeconds
+        from parse_run
+    </select>
+
+    <!-- 活跃用户 / 活跃事件 / 失败审计（近 7 天） -->
+    <select id="recentWindowStats" resultType="map">
+        select count(distinct actor_id) as activeUsers,
+               count(*) as totalEvents,
+               sum(case when result = '失败' then 1 else 0 end) as failedEvents,
+               count(distinct object_type) as touchedTypes
+        from audit_event
+        where created_at &gt;= #{from}
+    </select>
+
+    <!-- 近 N 天解析任务趋势：按天聚合 -->
+    <select id="dailyRunTrend" resultType="map">
+        select date(started_at) as day,
+               count(*) as total,
+               sum(case when status in ('COMPLETED', 'PARTIAL') then 1 else 0 end) as success,
+               sum(case when status = 'FAILED' then 1 else 0 end) as failed
+        from parse_run
+        where started_at &gt;= #{from}
+        group by date(started_at)
+        order by day asc
+    </select>
+
+    <!-- 最近解析运行，关联文档与项目名 -->
+    <select id="recentRuns" resultType="map">
+        select r.id as id, r.status as status, r.total_blocks as totalBlocks,
+               r.processed_blocks as processedBlocks, r.requirement_count as requirementCount,
+               r.issue_count as issueCount, r.message as message,
+               r.started_at as startedAt, r.finished_at as finishedAt,
+               r.created_by as createdBy,
+               d.id as documentId, d.name as documentName,
+               p.id as projectId, p.name as projectName, p.bu_id as buId
+        from parse_run r
+        left join customer_document d on d.id = r.document_id
+        left join project p on p.id = d.project_id
+        order by r.started_at desc
+        limit #{limit}
+    </select>
+
+    <!-- 最近审计事件 -->
+    <select id="recentEvents" resultType="map">
+        select id, actor_id as actorId, action, object_type as objectType,
+               object_id as objectId, result, detail, bu_id as buId, created_at as createdAt
+        from audit_event
+        order by created_at desc
+        limit #{limit}
+    </select>
+
+    <!-- 近 7 天活跃用户排行 -->
+    <select id="activeUsers" resultType="map">
+        select actor_id as actorId, count(*) as events,
+               sum(case when result = '失败' then 1 else 0 end) as failed,
+               max(created_at) as lastAt
+        from audit_event
+        where created_at &gt;= #{from} and actor_id is not null
+        group by actor_id
+        order by events desc
+        limit #{limit}
+    </select>
+
+    <!-- 业务转化·应答覆盖率：全部有效条款中写了应答话术(draft)的占比 -->
+    <select id="answerStats" resultType="map">
+        select count(*) as total,
+               sum(case when resp.payload is not null
+                             and nullif(trim(resp.payload-&gt;&gt;'$.draft'), '') is not null
+                        then 1 else 0 end) as answered
+        from requirement r
+        left join requirement_response resp on resp.requirement_id = r.id
+        where r.extraction_status &lt;&gt; 'EXCLUDED'
+    </select>
+
+    <!-- 业务转化·比对召回/推荐/采纳：基于每条要求当前有效且完成的比对轮 -->
+    <select id="matchStats" resultType="map">
+        select count(*) as compared,
+               sum(case when nullif(trim(res.payload-&gt;&gt;'$.matchedLibrary'), '') is not null
+                        then 1 else 0 end) as recalled,
+               sum(case when res.payload-&gt;&gt;'$.conclusion' not in ('待确认', '无需比对')
+                             and res.payload-&gt;&gt;'$.conclusion' is not null
+                        then 1 else 0 end) as recommended,
+               sum(case when resp.payload-&gt;&gt;'$.status' = '已确认'
+                             and res.payload-&gt;&gt;'$.conclusion' not in ('待确认', '无需比对')
+                             and res.payload-&gt;&gt;'$.conclusion' is not null
+                        then 1 else 0 end) as confirmedRecommended,
+               sum(case when resp.payload-&gt;&gt;'$.status' = '已确认'
+                             and res.payload-&gt;&gt;'$.conclusion' not in ('待确认', '无需比对')
+                             and res.payload-&gt;&gt;'$.conclusion' is not null
+                             and res.payload-&gt;&gt;'$.conclusion' = resp.payload-&gt;&gt;'$.conclusion'
+                        then 1 else 0 end) as adopted
+        from requirement_match_run run
+        join requirement_match_result res on res.run_id = run.id
+        join requirement r on r.id = run.requirement_id
+        left join requirement_response resp on resp.requirement_id = r.id
+        where run.current_run = 1 and run.status = 'completed'
+          and r.extraction_status &lt;&gt; 'EXCLUDED'
+    </select>
+
+    <!-- 按 BU 聚合项目与条款 -->
+    <select id="buStats" resultType="map">
+        select b.id as buId, b.name as buName,
+               count(distinct p.id) as projects,
+               count(distinct req.id) as requirements
+        from business_unit b
+        left join project p on p.bu_id = b.id and p.stage &lt;&gt; 'CANCELLED'
+        left join requirement req on req.project_id = p.id and req.extraction_status &lt;&gt; 'EXCLUDED'
+        group by b.id, b.name
+        order by projects desc
+    </select>
+</mapper>

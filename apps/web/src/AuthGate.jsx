@@ -13,7 +13,9 @@ export default function AuthGate({ children, loginAccounts }) {
   function handleLogin(next) {
     const identity = resolveLoginIdentity(next?.user);
     if (identity) { persistLoginIdentity(identity); }
-    window.history.replaceState(null, '', identity?.actorRole === '后台管理' ? '#/admin' : '#/dashboard');
+    const target = window.location.hash;
+    const fallback = identity?.actorRole === '后台管理' ? '#/admin' : '#/dashboard';
+    window.history.replaceState(null, '', target && target !== '#' && target !== '#/' ? target : fallback);
     setSession(next);
   }
 

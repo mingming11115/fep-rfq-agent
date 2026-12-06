@@ -3,6 +3,7 @@ import {api} from './authClient';
 export const evalClient = {
   datasets: buId => api.get(`/eval/datasets${buId ? `?buId=${encodeURIComponent(buId)}` : ''}`),
   dataset: id => api.get(`/eval/datasets/${id}`),
+  previewDocument: id => api.get(`/eval/datasets/${id}/document-preview`),
   createDataset: form => api.upload('/eval/datasets', form),
   deleteDataset: id => api.delete(`/eval/datasets/${id}`),
   defaultConfig: () => api.get('/eval/default-config'),

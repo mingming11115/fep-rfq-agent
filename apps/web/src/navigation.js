@@ -1,6 +1,6 @@
 import {canPerform} from './permissions.js';
 export const PROJECT_PAGES=['response','reviews','export','versions','settings'];
-export const ADMIN_PAGES=['bu-admin','admin','knowledge','history','capabilities','audit','eval'];
+export const ADMIN_PAGES=['bu-admin','admin','knowledge','history','capabilities','audit','eval','monitor'];
 export function getWorkspaceContentKey({actorId,actorRole,buId,projectId,page}){
  const workspace=PROJECT_PAGES.includes(page)?'project':['knowledge','history','capabilities'].includes(page)?'knowledge':['admin','audit'].includes(page)?'platform':page;
  return JSON.stringify([actorId,actorRole,buId,workspace,projectId]);

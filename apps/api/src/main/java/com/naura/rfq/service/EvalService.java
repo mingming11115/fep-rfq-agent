@@ -55,6 +55,8 @@ public class EvalService {
     private static final int EXTRA_ROW_BASE = 10000;
     /** 明细表展示的「多抽」条目上限。 */
     private static final int MAX_EXTRA_ROWS = 50;
+    /** 文档预览返回的最大字符数，超过部分截断。 */
+    private static final int PREVIEW_MAX_CHARS = 12000;
 
     private static final String CLAUSE_HEADER = "条款";
     private static final String LOCATION_HEADER = "位置";
@@ -85,6 +87,8 @@ public class EvalService {
             String model, String endpoint, String apiKey, Integer timeoutSeconds) {}
     /** 评测页预填配置：默认 prompt 与当前系统模型配置。 */
     public record DefaultConfig(String extractPrompt, String answerPrompt, String model, String endpoint) {}
+    /** 原始文档内容预览：解析出的文本拼接，供页面核对评测输入。 */
+    public record DocPreview(String docName, String preview, boolean truncated, int totalChars) {}
     /** 标准 Excel 解析出的一行标注。 */
     private record EvalCaseRow(String clause, String location, String answer) {}
 
@@ -140,6 +144,31 @@ public class EvalService {
     public DatasetView getDataset(CurrentUser user, String id) {
         EvalDataset dataset = requireDataset(user, id);
         return new DatasetView(dataset, evalRecords.listCases(id));
+    }
+
+    /** 原始文档内容预览：按评测运行同款读取链路解析文本，超长截断。 */
+    public DocPreview previewDocument(CurrentUser user, String id) {
+        EvalDataset dataset = requireDataset(user, id);
+        try {
+            List<RawBlock> blocks = readBlocks(dataset);
+            StringBuilder builder = new StringBuilder();
+            for (RawBlock block : blocks) {
+                if (!block.hasText()) {
+                    continue;
+                }
+                if (builder.length() > 0) {
+                    builder.append('\n');
+                }
+                builder.append(block.text().strip());
+            }
+            String full = builder.toString();
+            boolean truncated = full.length() > PREVIEW_MAX_CHARS;
+            return new DocPreview(dataset.getDocName(), truncated ? full.substring(0, PREVIEW_MAX_CHARS) : full,
+                    truncated, full.length());
+        } catch (IOException | DocumentReadException exception) {
+            log.error("eval.preview 读取评测原始文档失败 datasetId={}", id, exception);
+            throw new BusinessException(500, "读取原始文档失败");
+        }
     }
 
     public void deleteDataset(CurrentUser user, String id) {
