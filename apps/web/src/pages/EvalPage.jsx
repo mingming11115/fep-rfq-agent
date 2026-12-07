@@ -3,6 +3,7 @@ import {Collapse,Popconfirm,Select,Table,Tabs,Empty} from 'antd';
 import {evalClient} from '../evalClient';
 import {UiButton,UiInput,UiTextArea} from '../components/AntContent';
 import {Drawer,Modal} from '../components/ui';
+import EvalOriginalPreview from '../components/EvalOriginalPreview';
 import './eval-page.css';
 
 const pct = value => value == null ? '—' : `${Math.round(value * 100)}%`;
@@ -66,26 +67,17 @@ function RunBars({runs, onSelect}) {
   </div>;
 }
 
-/** 评测集标注与结果：左侧标准标注（输入）+ 右侧运行结果（输出）。 */
+/** 评测集详情：原始文档（模型输入）+ 标准答案（打分尺子）+ 运行结果（输出）。 */
 function DatasetIO({datasetId, onClose, toast}) {
   const [detail, setDetail] = useState(null);
   const [runs, setRuns] = useState([]);
   const [view, setView] = useState(null);
-  const [preview, setPreview] = useState(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
+  const [openOriginal, setOpenOriginal] = useState(false);
   useEffect(() => {
     Promise.all([evalClient.dataset(datasetId), evalClient.runs(datasetId)])
       .then(([loaded, rows]) => { setDetail(loaded); setRuns(rows); if (rows[0]) { return evalClient.run(rows[0].id).then(setView); } setView(null); })
       .catch(error => toast(error.message, 'error'));
   }, [datasetId]);
-
-  function loadPreview() {
-    if (preview || previewLoading) { return; }
-    setPreviewLoading(true);
-    evalClient.previewDocument(datasetId).then(setPreview)
-      .catch(error => toast(error.message, 'error'))
-      .finally(() => setPreviewLoading(false));
-  }
 
   const cases = detail?.cases || [];
   const run = view?.run;
@@ -101,11 +93,15 @@ function DatasetIO({datasetId, onClose, toast}) {
   return <Drawer title={`标注与结果 · ${detail?.dataset?.name || ''}`} onClose={onClose} width={900}>
     <div className="eval-io">
       <section className="panel panel-body eval-io-input">
-        <h3>输入 · 原始文档与标准标注（{cases.length} 条）</h3>
-        <p className="eval-muted">原始文档：{detail?.dataset?.docName || '—'}</p>
-        <Collapse ghost size="small" onChange={keys => { if (keys.includes('doc')) { loadPreview(); } }}
-          items={[{key: 'doc', label: '预览文档内容', children: preview ? <pre className="eval-doc-preview">{preview.preview}
-            {preview.truncated ? `\n…（已截断，全文共 ${preview.totalChars} 字）` : ''}</pre> : null}]}/>
+        <div className="eval-side-head">
+          <h3>输入 · 原始文档</h3>
+          <UiButton className="btn text-link" onClick={() => setOpenOriginal(true)}>查看原文</UiButton>
+        </div>
+        <p className="eval-muted">文档：{detail?.dataset?.docName || '—'}（评测时模型读取的就是这份文件，点「查看原文」打开原件）</p>
+      </section>
+      <section className="panel panel-body eval-io-standard">
+        <h3>标准答案 · 标注条款（{cases.length} 条）</h3>
+        <p className="eval-muted">从标准答案 Excel 导入，只用于打分，不喂给模型。</p>
         <Table size="small" rowKey="id" dataSource={cases} pagination={{pageSize: 10, hideOnSinglePage: true}}
           columns={[
             {title: '序号', dataIndex: 'sortOrder', width: 60},
@@ -131,6 +127,10 @@ function DatasetIO({datasetId, onClose, toast}) {
         {!runs.length && <p className="eval-muted">该评测集还没有运行记录。</p>}
       </section>
     </div>
+    <Drawer open={openOriginal} title={`原文 · ${detail?.dataset?.docName || ''}`} width="min(1100px, 100vw)"
+      onClose={() => setOpenOriginal(false)} footer={<UiButton className="btn" onClick={() => setOpenOriginal(false)}>关闭原文</UiButton>}>
+      {openOriginal && <EvalOriginalPreview datasetId={datasetId}/>}
+    </Drawer>
   </Drawer>;
 }
 
@@ -295,7 +295,7 @@ export default function EvalPage({route, toast, permissionContext}) {
       <h3>评测集（{datasets.length}）</h3>
       <UiButton className="btn btn-primary" onClick={() => setUploadOpen(true)}>上传评测集</UiButton>
     </div>
-    <p className="eval-muted">每个评测集 = 1 份原始 RFQ 文档（.docx / .pdf）+ 1 份标准答案 Excel（条款 / 位置 / 应答）。「查看标注与结果」可核对文档、标准标注与各次运行结果。</p>
+    <p className="eval-muted">每个评测集 = 1 份原始 RFQ 文档（.docx / .pdf，喂给模型的输入）+ 1 份标准答案 Excel（条款 / 位置 / 应答，仅用于打分）。「查看标注与结果」可分别核对原始文档、标准答案与各次运行结果。</p>
     {datasets.length ? <Table size="small" rowKey="id" columns={datasetColumns} dataSource={datasets} pagination={{pageSize: 20, hideOnSinglePage: true}}/>
       : <div className="panel panel-body eval-empty"><Empty description="还没有评测集"/>
         <p className="eval-muted">点右上角「上传评测集」，选一份原始 RFQ 文档和填好「条款 / 位置 / 应答」的 Excel（可用 `评测/RFQ评测标注模板.xlsx`）。</p>

@@ -5,9 +5,15 @@ import com.naura.rfq.model.entity.EvalDataset;
 import com.naura.rfq.model.entity.EvalRun;
 import com.naura.rfq.security.CurrentUserHolder;
 import com.naura.rfq.service.EvalService;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -58,6 +64,19 @@ public class EvalController {
             log.error("Request failed in eval dataset", exception);
             throw exception;
         }
+    }
+
+    /** 返回评测集原始文档字节，供页面用 wordcraft/pdfcraft 查看器渲染原件。 */
+    @GetMapping("/datasets/{id}/original")
+    public ResponseEntity<byte[]> original(@PathVariable String id) throws Exception {
+        var original = service.originalFile(CurrentUserHolder.require(), id);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(original.contentType()))
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(original.name(), StandardCharsets.UTF_8).build().toString())
+                .body(original.bytes());
     }
 
     @GetMapping("/datasets/{id}/document-preview")

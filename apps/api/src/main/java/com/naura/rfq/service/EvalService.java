@@ -18,6 +18,7 @@ import com.naura.rfq.security.AccessGuard;
 import com.naura.rfq.security.CurrentUser;
 import com.naura.rfq.storage.DocumentStorage;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,6 +90,8 @@ public class EvalService {
     public record DefaultConfig(String extractPrompt, String answerPrompt, String model, String endpoint) {}
     /** 原始文档内容预览：解析出的文本拼接，供页面核对评测输入。 */
     public record DocPreview(String docName, String preview, boolean truncated, int totalChars) {}
+    /** 原始文档下载：文件名、MIME 类型与字节，供页面原文查看器渲染。 */
+    public record OriginalFile(String name, String contentType, byte[] bytes) {}
     /** 标准 Excel 解析出的一行标注。 */
     private record EvalCaseRow(String clause, String location, String answer) {}
 
@@ -167,6 +170,21 @@ public class EvalService {
                     truncated, full.length());
         } catch (IOException | DocumentReadException exception) {
             log.error("eval.preview 读取评测原始文档失败 datasetId={}", id, exception);
+            throw new BusinessException(500, "读取原始文档失败");
+        }
+    }
+
+    /** 读取评测集原始文档字节，供页面原文查看器（wordcraft/pdfcraft）渲染。 */
+    public OriginalFile originalFile(CurrentUser user, String id) {
+        EvalDataset dataset = requireDataset(user, id);
+        String name = dataset.getDocName();
+        String contentType = name != null && name.toLowerCase().endsWith(".pdf")
+                ? "application/pdf"
+                : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        try (var lease = storage.open(dataset.getDocRef(), dataset.getDocSize(), dataset.getDocSha256())) {
+            return new OriginalFile(name, contentType, Files.readAllBytes(lease.path()));
+        } catch (IOException exception) {
+            log.error("eval.original 读取评测原始文档失败 datasetId={}", id, exception);
             throw new BusinessException(500, "读取原始文档失败");
         }
     }
