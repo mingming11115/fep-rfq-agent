@@ -17,6 +17,7 @@ import com.naura.rfq.model.parse.ExtractedRequirement;
 import com.naura.rfq.security.AccessGuard;
 import com.naura.rfq.security.CurrentUser;
 import com.naura.rfq.storage.DocumentStorage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,8 +49,6 @@ public class EvalService {
 
     /** 条款命中判定：标准条款与抽取条款的最佳文本相似度阈值。 */
     private static final double CLAUSE_HIT_THRESHOLD = 0.70;
-    /** 应答一致判定：标准应答与模型生成应答的文本相似度阈值。 */
-    private static final double ANSWER_HIT_THRESHOLD = 0.70;
     /** 单个评测集的标注条数上限，防止误传超大文件拖垮模型调用。 */
     private static final int MAX_CASES = 500;
     /** 明细表中「多抽」条目的排序起点，排在全部标注条目之后。 */
@@ -60,8 +59,13 @@ public class EvalService {
     private static final int PREVIEW_MAX_CHARS = 12000;
 
     private static final String CLAUSE_HEADER = "条款";
+    private static final String REMARK_HEADER = "备注";
     private static final String LOCATION_HEADER = "位置";
     private static final String ANSWER_HEADER = "应答";
+    /** 应答结论标准取值：标准化后按此集合直接比对，判定一致。 */
+    private static final Set<String> CONCLUSIONS = Set.of("满足", "有条件满足", "不满足", "不适用", "待确认");
+    /** 模板下载文件名。 */
+    private static final String TEMPLATE_FILE = "RFQ评测标注模板.xlsx";
 
     @Autowired
     private EvalMapper evalRecords;
@@ -92,7 +96,9 @@ public class EvalService {
     public record DocPreview(String docName, String preview, boolean truncated, int totalChars) {}
     /** 原始文档下载：文件名、MIME 类型与字节，供页面原文查看器渲染。 */
     public record OriginalFile(String name, String contentType, byte[] bytes) {}
-    /** 标准 Excel 解析出的一行标注。 */
+    /** 标注模板下载：文件名与 xlsx 字节。 */
+    public record TemplateFile(String name, byte[] bytes) {}
+    /** 标准 Excel 解析出的一行标注：条款原文、备注、应答结论。 */
     private record EvalCaseRow(String clause, String location, String answer) {}
 
     // ---------- 评测集管理 ----------
@@ -218,7 +224,7 @@ public class EvalService {
             evalCase.setSortOrder(i);
             evalCase.setClause(rows.get(i).clause());
             evalCase.setLocation(rows.get(i).location());
-            evalCase.setExpectedAnswer(rows.get(i).answer().isEmpty() ? null : rows.get(i).answer());
+            evalCase.setExpectedAnswer(normalizeConclusion(rows.get(i).answer()));
             evalRecords.insertCase(evalCase);
         }
     }
@@ -349,7 +355,7 @@ public class EvalService {
         }
     }
 
-    /** 应答判定：对有标准应答且命中标注的条款，让模型直出应答草稿并与标准应答比对相似度。 */
+    /** 应答判定：对有标准结论且命中标注的条款，让模型直出应答结论并与标准结论直接比对。 */
     private void scoreAnswers(String answerPrompt, ParseIntegrationProperties.Llm llm,
             List<EvalResult> results, List<String> issues) {
         List<EvalAnswerClient.AnswerInput> inputs = new ArrayList<>();
@@ -365,19 +371,19 @@ public class EvalService {
             return;
         }
         List<EvalAnswerClient.AnswerItem> answers = answerClient.generate(llm, answerPrompt, inputs, issues);
-        Map<Integer, String> generated = new HashMap<>();
+        Map<Integer, EvalAnswerClient.AnswerItem> generated = new HashMap<>();
         for (EvalAnswerClient.AnswerItem item : answers) {
-            if (item.index() >= 0 && item.answer() != null && !item.answer().isBlank()) {
-                generated.put(item.index(), item.answer());
+            if (item.index() >= 0 && item.conclusion() != null && !item.conclusion().isBlank()) {
+                generated.put(item.index(), item);
             }
         }
         for (Map.Entry<Integer, EvalResult> entry : byIndex.entrySet()) {
             EvalResult row = entry.getValue();
-            String answer = generated.get(entry.getKey());
-            row.setActualAnswer(answer);
-            double similarity = answer == null ? 0 : scorer.score(row.getExpectedAnswer(), answer);
-            row.setAnswerSimilarity(round(similarity));
-            row.setAnswerHit(answer != null && similarity >= ANSWER_HIT_THRESHOLD);
+            EvalAnswerClient.AnswerItem item = generated.get(entry.getKey());
+            String conclusion = item == null ? null : normalizeConclusion(item.conclusion());
+            row.setConclusion(conclusion);
+            row.setActualAnswer(item == null ? null : item.answer());
+            row.setAnswerHit(conclusion != null && conclusion.equals(row.getExpectedAnswer()));
         }
     }
 
@@ -388,7 +394,7 @@ public class EvalService {
                 && Boolean.TRUE.equals(row.getExtractHit())).count()
                 + results.stream().filter(row -> row.getCaseId() == null).count();
         long comparable = results.stream().filter(row -> row.getCaseId() != null
-                && row.getExpectedAnswer() != null && row.getActualAnswer() != null).count();
+                && row.getExpectedAnswer() != null && row.getConclusion() != null).count();
         long answerHits = results.stream().filter(row -> Boolean.TRUE.equals(row.getAnswerHit())).count();
         run.setStatus(EvalRun.COMPLETED);
         run.setExtractRecall(caseCount == 0 ? 0 : round((double) hits / caseCount));
@@ -431,7 +437,7 @@ public class EvalService {
         row.setClause(evalCase.getClause());
         row.setLocation(evalCase.getLocation());
         row.setExpectedAnswer(evalCase.getExpectedAnswer());
-        row.setDetailJson("{\"location\":" + jsonQuote(evalCase.getLocation()) + "}");
+        row.setDetailJson("{\"remark\":" + jsonQuote(evalCase.getLocation()) + "}");
         return row;
     }
 
@@ -444,6 +450,71 @@ public class EvalService {
         row.setExtractHit(false);
         row.setAnswerHit(false);
         results.add(row);
+    }
+
+    /**
+     * 生成标准答案模板：主 sheet 三列（条款原文/应答结论/备注）+ 示例行；
+     * 第二个 sheet 说明应答结论的 5 个标准取值与填写规范。
+     */
+    public TemplateFile templateWorkbook(CurrentUser user) {
+        access.requireSystemAdmin(user);
+        try (var workbook = new XSSFWorkbook(); var out = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.createSheet("标准答案");
+            writeTemplateHeader(sheet);
+            writeTemplateExamples(sheet);
+            writeTemplateGuide(workbook.createSheet("填写说明"));
+            workbook.write(out);
+            return new TemplateFile(TEMPLATE_FILE, out.toByteArray());
+        } catch (IOException exception) {
+            log.error("eval.template 生成标注模板失败", exception);
+            throw new BusinessException(500, "生成标注模板失败");
+        }
+    }
+
+    private void writeTemplateHeader(Sheet sheet) {
+        Row header = sheet.createRow(0);
+        header.createCell(0).setCellValue("条款原文");
+        header.createCell(1).setCellValue("应答结论");
+        header.createCell(2).setCellValue("备注");
+        sheet.setColumnWidth(0, 14000);
+        sheet.setColumnWidth(1, 5000);
+        sheet.setColumnWidth(2, 8000);
+    }
+
+    private void writeTemplateExamples(Sheet sheet) {
+        Row demo = sheet.createRow(1);
+        demo.createCell(0).setCellValue("设备额定负载应不低于 5 kg，并能在连续 8 小时工况下稳定运行。");
+        demo.createCell(1).setCellValue("满足");
+        demo.createCell(2).setCellValue("示例行，上传前请删除或替换为真实条款");
+        Row demo2 = sheet.createRow(2);
+        demo2.createCell(0).setCellValue("主轴转速范围应覆盖 8000 rpm 至 24000 rpm，且支持无级调速。");
+        demo2.createCell(1).setCellValue("有条件满足");
+        demo2.createCell(2).setCellValue("示例行，上传前请删除或替换为真实条款");
+    }
+
+    private void writeTemplateGuide(Sheet sheet) {
+        sheet.setColumnWidth(0, 5000);
+        sheet.setColumnWidth(1, 16000);
+        String[][] rows = {
+            {"列名", "填写说明"},
+            {"条款原文", "从 RFQ 文档逐条抄录的条款原文，一行一条；模型抽取结果与本列比对，算召回率/精确率"},
+            {"应答结论", "从 5 个值中选一个：满足 / 有条件满足 / 不满足 / 不适用 / 待确认；模型结论与本列直接比对，算应答一致率"},
+            {"备注", "可选，条款位置或补充说明，仅展示不参与打分"},
+            {"", ""},
+            {"应答结论取值", "说明"},
+            {"满足", "客户要求可完全满足"},
+            {"有条件满足", "可满足但附带条件或需确认项"},
+            {"不满足", "无法满足客户要求"},
+            {"不适用", "该条款与本设备无关"},
+            {"待确认", "信息不足，暂无法判断"},
+            {"", ""},
+            {"其他说明", "只用第一个工作表的前三列；第一行是表头，从第二行起逐行填写；条款原文为空的行会被忽略"}
+        };
+        for (int i = 0; i < rows.length; i++) {
+            Row row = sheet.createRow(i);
+            row.createCell(0).setCellValue(rows[i][0]);
+            row.createCell(1).setCellValue(rows[i][1]);
+        }
     }
 
     private List<EvalCaseRow> parseExcel(MultipartFile excel) {
@@ -460,11 +531,11 @@ public class EvalService {
             for (Cell cell : header) {
                 String text = formatter.formatCellValue(cell).strip();
                 if (text.contains(CLAUSE_HEADER)) { clauseCol = cell.getColumnIndex(); }
-                else if (text.contains(LOCATION_HEADER)) { locationCol = cell.getColumnIndex(); }
+                else if (text.contains(REMARK_HEADER) || text.contains(LOCATION_HEADER)) { locationCol = cell.getColumnIndex(); }
                 else if (text.contains(ANSWER_HEADER)) { answerCol = cell.getColumnIndex(); }
             }
             if (clauseCol < 0) {
-                throw new BusinessException(400, "Excel 表头缺少「条款」列");
+                throw new BusinessException(400, "Excel 表头缺少「条款原文」列");
             }
             return readExcelRows(sheet, formatter, clauseCol, locationCol, answerCol);
         } catch (IOException exception) {
@@ -493,6 +564,36 @@ public class EvalService {
             throw new BusinessException(400, "Excel 中没有有效的标注条款行");
         }
         return rows;
+    }
+
+    /**
+     * 应答结论标准化：把「满足 / Comply / 符合 / 不满足 / 有条件满足 / 待确认 / 不适用」等写法
+     * 归一到 5 个标准取值，便于按枚举直接比对；无法识别时返回 null（该条款不参与应答比对）。
+     */
+    private String normalizeConclusion(String value) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.strip().replaceAll("\\s+", "");
+        if (text.isEmpty()) {
+            return null;
+        }
+        if (text.contains("不适用") || text.equalsIgnoreCase("N/A") || text.equalsIgnoreCase("NA")) {
+            return "不适用";
+        }
+        if (text.contains("有条件") || text.contains("部分满足") || text.contains("部分符合")) {
+            return "有条件满足";
+        }
+        if (text.contains("不满足") || text.contains("不符合") || text.toLowerCase().contains("notcomply")) {
+            return "不满足";
+        }
+        if (text.contains("待确认") || text.contains("待定") || text.contains("未确认")) {
+            return "待确认";
+        }
+        if (text.contains("满足") || text.contains("符合") || text.equalsIgnoreCase("Comply")) {
+            return "满足";
+        }
+        return null;
     }
 
     private String required(String value, String message) {

@@ -12,6 +12,8 @@
 .eval-observe, .eval-manage { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .eval-side-head, .eval-prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .eval-side-head h3, .eval-manage h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.eval-head-actions { display: inline-flex; align-items: center; gap: 8px; }
+.eval-field-link { display: inline-block; margin-top: 4px; }
 .eval-dataset-select { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #666; margin-bottom: 10px; }
 .eval-config-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .eval-config-row label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #666; }
@@ -53,4 +55,14 @@
 .eval-original-viewport { height: 70vh; min-height: 480px; border: 1px solid #e8e8e8; border-radius: 6px; overflow: hidden; }
 .eval-original-viewport iframe { width: 100%; height: 100%; border: 0; }
 .eval-io-run-active > td { background: #e6f1fb !important; }
-@media (max-width: 1100px) { .eval-metrics, .eval-config-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.eval-inline-run { flex-direction: row !important; align-items: flex-end; flex-wrap: wrap; gap: 14px !important; }
+.eval-inline-run > .btn-primary { align-self: flex-end; }
+.eval-inline-run > .eval-muted { flex-basis: 100%; margin: 0; }
+.eval-inline-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #666; }
+.eval-inline-field .input { width: 90px; }
+.eval-export-select .ant-select { min-width: 340px; }
+.eval-export-checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 18px; }
+.eval-export-checks > div { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; background: #fafafa; border-radius: 6px; font-size: 13px; }
+.eval-export-checks > div > span { color: #666; }
+@media (max-width: 1100px) { .eval-metrics, .eval-config-row, .eval-export-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

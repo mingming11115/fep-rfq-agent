@@ -32,6 +32,10 @@ public class EvalController {
 
     @Autowired
     private EvalService service;
+    @Autowired
+    private com.naura.rfq.service.EvalRecallService recallService;
+    @Autowired
+    private com.naura.rfq.service.EvalExportService exportService;
 
     @PostMapping("/datasets")
     public ApiResponse<EvalService.DatasetView> create(@RequestParam String name,
@@ -100,6 +104,19 @@ public class EvalController {
         }
     }
 
+    /** 下载标准答案标注模板（xlsx）：「条款原文 / 应答结论 / 备注」三列 + 示例 + 结论取值说明。 */
+    @GetMapping("/template")
+    public ResponseEntity<byte[]> template() {
+        var template = service.templateWorkbook(CurrentUserHolder.require());
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(template.name(), StandardCharsets.UTF_8).build().toString())
+                .body(template.bytes());
+    }
+
     @GetMapping("/default-config")
     public ApiResponse<EvalService.DefaultConfig> defaultConfig() {
         try {
@@ -138,6 +155,84 @@ public class EvalController {
             return ApiResponse.success(service.getRun(CurrentUserHolder.require(), id));
         } catch (Exception exception) {
             log.error("Request failed in eval run", exception);
+            throw exception;
+        }
+    }
+
+    // ---------- 召回评测 ----------
+
+    @PostMapping("/recall-runs")
+    public ApiResponse<com.naura.rfq.model.entity.EvalRecallRun> startRecall(
+            @RequestBody com.naura.rfq.service.EvalRecallService.RecallRequest request) {
+        try {
+            return ApiResponse.success(recallService.runRecall(CurrentUserHolder.require(), request));
+        } catch (Exception exception) {
+            log.error("Request failed in eval startRecall", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/recall-runs")
+    public ApiResponse<java.util.List<com.naura.rfq.model.entity.EvalRecallRun>> recallRuns(
+            @RequestParam(defaultValue = "20") int limit) {
+        try {
+            return ApiResponse.success(recallService.listRuns(CurrentUserHolder.require(), limit));
+        } catch (Exception exception) {
+            log.error("Request failed in eval recallRuns", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/recall-runs/{id}")
+    public ApiResponse<com.naura.rfq.service.EvalRecallService.RecallView> recallRun(@PathVariable String id) {
+        try {
+            return ApiResponse.success(recallService.getRun(CurrentUserHolder.require(), id));
+        } catch (Exception exception) {
+            log.error("Request failed in eval recallRun", exception);
+            throw exception;
+        }
+    }
+
+    // ---------- 导出评测 ----------
+
+    @GetMapping("/export-snapshots")
+    public ApiResponse<java.util.List<com.naura.rfq.service.EvalExportService.SnapshotOption>> exportSnapshots() {
+        try {
+            return ApiResponse.success(exportService.snapshotOptions(CurrentUserHolder.require()));
+        } catch (Exception exception) {
+            log.error("Request failed in eval exportSnapshots", exception);
+            throw exception;
+        }
+    }
+
+    @PostMapping("/export-runs")
+    public ApiResponse<com.naura.rfq.model.entity.EvalExportRun> startExport(
+            @RequestBody com.naura.rfq.service.EvalExportService.ExportRequest request) {
+        try {
+            return ApiResponse.success(exportService.runExport(CurrentUserHolder.require(), request));
+        } catch (Exception exception) {
+            log.error("Request failed in eval startExport", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/export-runs")
+    public ApiResponse<java.util.List<com.naura.rfq.model.entity.EvalExportRun>> exportRuns(
+            @RequestParam(defaultValue = "20") int limit) {
+        try {
+            return ApiResponse.success(exportService.listRuns(CurrentUserHolder.require(), limit));
+        } catch (Exception exception) {
+            log.error("Request failed in eval exportRuns", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/export-runs/{id}")
+    public ApiResponse<com.naura.rfq.service.EvalExportService.ExportView> exportRun(@PathVariable String id) {
+        try {
+            return ApiResponse.success(exportService.getRun(CurrentUserHolder.require(), id));
+        } catch (Exception exception) {
+            log.error("Request failed in eval exportRun", exception);
             throw exception;
         }
     }

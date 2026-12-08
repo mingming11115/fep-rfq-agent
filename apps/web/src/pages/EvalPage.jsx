@@ -13,24 +13,32 @@ const trim = (text, max = 60) => {
   return value.length > max ? `${value.slice(0, max)}…` : value || '—';
 };
 const stamp = value => value ? new Date(value).toLocaleString('zh-CN', {hour12: false}) : '';
+const parseJson = (text, fallback) => { try { return text ? JSON.parse(text) : fallback; } catch { return fallback; } };
 
 const rowKind = row => row.caseId == null ? {label: '多抽', cls: 'warn'}
   : row.extractHit ? {label: '命中', cls: 'ok'} : {label: '漏抽', cls: 'bad'};
-
 const METRIC_BARS = [['extractRecall', '召回率'], ['extractPrecision', '精确率'], ['answerAccuracy', '应答一致']];
 
-function resultColumns() {
+function parseColumns() {
   return [
     {title: '判定', dataIndex: 'kind', key: 'kind', width: 80,
       render: (_, row) => { const kind = rowKind(row); return <span className={`eval-tag ${kind.cls}`}>{kind.label}</span>; }},
-    {title: '标准条款', dataIndex: 'clause', key: 'clause', ellipsis: true,
+    {title: '条款原文', dataIndex: 'clause', key: 'clause', ellipsis: true,
       render: (text, row) => row.caseId == null ? <span className="eval-muted">—（模型多抽）</span> : trim(text, 50)},
     {title: '抽取结果', dataIndex: 'extractedText', key: 'extractedText', ellipsis: true, render: text => trim(text, 50)},
-    {title: '相似度', dataIndex: 'extractSimilarity', key: 'extractSimilarity', width: 80, render: sim},
-    {title: '标准应答', dataIndex: 'expectedAnswer', key: 'expectedAnswer', ellipsis: true, render: text => trim(text, 40)},
-    {title: '生成应答', dataIndex: 'actualAnswer', key: 'actualAnswer', ellipsis: true,
+    {title: '抽取相似度', dataIndex: 'extractSimilarity', key: 'extractSimilarity', width: 90, render: sim},
+  ];
+}
+
+function answerColumns() {
+  return [
+    {title: '条款原文', dataIndex: 'clause', key: 'clause', ellipsis: true,
+      render: (text, row) => row.caseId == null ? <span className="eval-muted">—（模型多抽）</span> : trim(text, 50)},
+    {title: '标准结论', dataIndex: 'expectedAnswer', key: 'expectedAnswer', width: 100, render: text => text || '—'},
+    {title: '模型结论', dataIndex: 'conclusion', key: 'conclusion', width: 100, render: text => text || '—'},
+    {title: '判断依据', dataIndex: 'actualAnswer', key: 'actualAnswer', ellipsis: true,
       render: (text, row) => row.caseId == null ? <span className="eval-muted">—</span> : trim(text, 40)},
-    {title: '应答一致', dataIndex: 'answerHit', key: 'answerHit', width: 90,
+    {title: '结论一致', dataIndex: 'answerHit', key: 'answerHit', width: 90,
       render: (_, row) => row.caseId == null || row.expectedAnswer == null ? <span className="eval-muted">—</span>
         : <span className={`eval-tag ${row.answerHit ? 'ok' : 'bad'}`}>{row.answerHit ? '一致' : '不一致'}</span>},
   ];
@@ -105,9 +113,9 @@ function DatasetIO({datasetId, onClose, toast}) {
         <Table size="small" rowKey="id" dataSource={cases} pagination={{pageSize: 10, hideOnSinglePage: true}}
           columns={[
             {title: '序号', dataIndex: 'sortOrder', width: 60},
-            {title: '条款', dataIndex: 'clause', ellipsis: true, render: text => trim(text, 40)},
-            {title: '位置', dataIndex: 'location', ellipsis: true, render: text => trim(text, 30)},
-            {title: '标准应答', dataIndex: 'expectedAnswer', ellipsis: true, render: text => trim(text, 50)},
+            {title: '条款原文', dataIndex: 'clause', ellipsis: true, render: text => trim(text, 40)},
+            {title: '应答结论', dataIndex: 'expectedAnswer', width: 100, render: text => text || '—'},
+            {title: '备注', dataIndex: 'location', ellipsis: true, render: text => trim(text, 30)},
           ]}/>
       </section>
       <section className="panel panel-body eval-io-output">
@@ -121,7 +129,7 @@ function DatasetIO({datasetId, onClose, toast}) {
             <MetricCard label="应答一致率" value={pct(run.answerAccuracy)} hint={`${run.answerHitCount} 条一致`}/>
           </div>
           <h3>逐条结果</h3>
-          <Table size="small" rowKey="id" columns={resultColumns()} dataSource={view.results || []}
+          <Table size="small" rowKey="id" columns={[...parseColumns(), ...answerColumns()]} dataSource={view.results || []}
             pagination={{pageSize: 20, hideOnSinglePage: true}}/>
         </>}
         {!runs.length && <p className="eval-muted">该评测集还没有运行记录。</p>}
@@ -134,9 +142,191 @@ function DatasetIO({datasetId, onClose, toast}) {
   </Drawer>;
 }
 
+/** 解析 + 生成结论共用的运行发起栏。 */
+function ParseRunBar({datasets, selectedIds, setSelectedIds, config, setConfig, busy, onRun, onConfigReset}) {
+  const options = datasets.map(row => ({value: row.id, label: `${row.name}（${row.caseCount} 条标注）`}));
+  const configPanel = <div className="eval-config-body">
+    <div className="eval-config-row">
+      <label>模型<input className="input" value={config.model} onChange={e => setConfig({...config, model: e.target.value})} placeholder="例如 deepseek-chat"/></label>
+      <label>端点 URL<input className="input" value={config.endpoint} onChange={e => setConfig({...config, endpoint: e.target.value})} placeholder="完整 Chat Completions URL"/></label>
+      <label>API Key<input className="input" type="password" value={config.apiKey} onChange={e => setConfig({...config, apiKey: e.target.value})} placeholder="留空表示当前环境已配置"/></label>
+    </div>
+    <div className="eval-prompt-head"><span>抽取 prompt（决定召回率 / 精确率）</span>
+      <UiButton className="btn text-link" onClick={() => onConfigReset('extractPrompt')}>恢复默认</UiButton></div>
+    <UiTextArea rows={5} value={config.extractPrompt} onChange={e => setConfig({...config, extractPrompt: e.target.value})}/>
+    <div className="eval-prompt-head"><span>应答 prompt（决定应答一致率）：让模型输出 conclusion，取值 满足 / 有条件满足 / 不满足 / 不适用 / 待确认</span>
+      <UiButton className="btn text-link" onClick={() => onConfigReset('answerPrompt')}>恢复默认</UiButton></div>
+    <UiTextArea rows={4} value={config.answerPrompt} onChange={e => setConfig({...config, answerPrompt: e.target.value})}/>
+    <p className="eval-muted">每次运行独立保存 prompt/模型快照，不影响生产链路；应答为模型直出结论，不依赖知识库；结论与标准答案直接比对算一致率。</p>
+  </div>;
+  return <div className="panel panel-body eval-run-bar">
+    <label className="eval-dataset-select">评测集（可多选，一次运行覆盖全部所选）
+      <Select mode="multiple" allowClear placeholder="选择评测集，可同时选多个" value={selectedIds}
+        onChange={setSelectedIds} options={options} maxTagCount="responsive"/>
+    </label>
+    <UiButton className="btn btn-primary" disabled={!selectedIds.length || busy} onClick={onRun}>
+      {busy ? '评测中…' : `运行解析与结论评测${selectedIds.length > 1 ? `（${selectedIds.length} 个）` : ''}`}</UiButton>
+    <Collapse ghost size="small" items={[{key: 'config', label: '运行配置：模型 / API Key / 抽取与应答 prompt', children: configPanel}]}/>
+  </div>;
+}
+
+/** 召回评测：Top N 配置 + 运行 + 指标 + 逐条候选。 */
+function RecallTab({toast}) {
+  const [runs, setRuns] = useState([]);
+  const [view, setView] = useState(null);
+  const [topN, setTopN] = useState(5);
+  const [busy, setBusy] = useState(false);
+  const load = () => evalClient.recallRuns().then(setRuns).catch(error => toast(error.message, 'error'));
+  useEffect(() => { load(); }, []);
+  async function run() {
+    setBusy(true);
+    try {
+      const created = await evalClient.startRecall({name: `recall-${new Date().toLocaleString('zh-CN', {hour12: false})}`, topN});
+      toast('召回评测完成');
+      await load();
+      const detail = await evalClient.recallRun(created.id);
+      setView(detail);
+    } catch (error) { toast(error.message, 'error'); } finally { setBusy(false); }
+  }
+  const run0 = view?.run;
+  const candidateColumns = [
+    {title: '名次', dataIndex: 'rank', width: 60},
+    {title: '相似度', dataIndex: 'similarity', width: 80, render: sim},
+    {title: '候选条目', dataIndex: 'text', ellipsis: true, render: text => trim(text, 60)},
+    {title: '来源文档', dataIndex: 'sourceDoc', width: 160, render: text => trim(text, 22)},
+    {title: '正确文件', dataIndex: 'correctFile', width: 90, render: v => <span className={`eval-tag ${v ? 'ok' : 'bad'}`}>{v ? '是' : '否'}</span>},
+  ];
+  const resultColumns = [
+    {title: '命中', dataIndex: 'hit', width: 80, render: (_, row) =>
+      <span className={`eval-tag ${row.top1Hit ? 'ok' : row.hit ? 'warn' : 'bad'}`}>{row.top1Hit ? 'Top1' : row.hit ? 'TopN' : '未命中'}</span>},
+    {title: '标注条款', dataIndex: 'clause', ellipsis: true, render: text => trim(text, 50)},
+    {title: '来源文档', dataIndex: 'sourceDocName', width: 160, render: text => trim(text, 22)},
+    {title: '候选 Top N', key: 'candidates', width: 100, render: (_, row) =>
+      <UiButton className="btn text-link" onClick={() => setView({...view, openRow: row.id})}>查看</UiButton>},
+  ];
+  const openCandidates = (view?.openRow && (view.results || []).find(r => r.id === view.openRow)) || null;
+  return <div className="eval-observe">
+    <div className="panel panel-body eval-run-bar eval-inline-run">
+      <label className="eval-inline-field">Top N
+        <input className="input" type="number" min={1} max={20} value={topN} onChange={e => setTopN(Math.max(1, Math.min(20, Number(e.target.value) || 5)))}/>
+      </label>
+      <UiButton className="btn btn-primary" disabled={busy} onClick={run}>{busy ? '检索中…' : '运行召回评测'}</UiButton>
+      <p className="eval-muted">召回库 = 全部评测集上传的文档，逐条标注检索最相似的 Top N 条目；命中指 Top N 中有来自正确文档且相似度 ≥ 0.70 的候选。</p>
+    </div>
+    {run0 && <div className="eval-metrics">
+      <MetricCard label="检索命中率" value={pct(run0.recallRate)} hint={`${run0.hitCount} / ${run0.caseCount} 条命中`} tone="ok"/>
+      <MetricCard label="Top1 命中率" value={pct(run0.top1Rate)} hint={`${run0.top1Count} / ${run0.caseCount} 条首位命中`}/>
+      <MetricCard label="召回库文档" value={run0.docCount} hint="参与检索的评测集文档数"/>
+      <MetricCard label="运行状态" value={run0.status === 'completed' ? '完成' : run0.status} hint={stamp(run0.startedAt)}/>
+    </div>}
+    {runs.length > 0 && <div className="panel panel-body">
+      <h3>召回评测运行（最近 {runs.length} 次）</h3>
+      <Table size="small" rowKey="id" dataSource={runs} pagination={{pageSize: 8, hideOnSinglePage: true}}
+        columns={[
+          {title: '运行', dataIndex: 'name', ellipsis: true, render: (text, row) => trim(text, 24)},
+          {title: '命中率', dataIndex: 'recallRate', width: 80, render: pct},
+          {title: 'Top1', dataIndex: 'top1Rate', width: 80, render: pct},
+          {title: '时间', dataIndex: 'startedAt', width: 150, render: stamp},
+          {title: '操作', key: 'op', width: 70, render: (_, row) =>
+            <UiButton className="btn text-link" onClick={() => evalClient.recallRun(row.id).then(d => setView(d)).catch(e => toast(e.message, 'error'))}>查看</UiButton>},
+        ]} rowClassName={row => row.id === run0?.id ? 'eval-io-run-active' : ''}/>
+    </div>}
+    {view && <div className="panel panel-body">
+      <h3>逐条召回结果 · {trim(run0?.name, 30)}</h3>
+      <Table size="small" rowKey="id" columns={resultColumns} dataSource={view.results || []}
+        pagination={{pageSize: 20, hideOnSinglePage: true}}/>
+    </div>}
+    {openCandidates && <div className="panel panel-body">
+      <div className="eval-side-head"><h3>命中候选 · {trim(openCandidates.clause, 40)}</h3>
+        <UiButton className="btn text-link" onClick={() => setView({...view, openRow: null})}>收起</UiButton></div>
+      <Table size="small" rowKey="rank" columns={candidateColumns}
+        dataSource={parseJson(openCandidates.detailJson, [])} pagination={false}/>
+    </div>}
+    {!runs.length && <div className="panel panel-body eval-empty"><Empty description="还没有召回评测结果"/>
+      <p className="eval-muted">先在「评测集管理」上传若干评测集（每份文档一个），再运行召回评测，查看每条标注召回到了哪些文档条目。</p></div>}
+  </div>;
+}
+
+/** 导出评测：只读核对快照 + 内存生成 Word + 读回比对三类字段。 */
+function ExportTab({toast}) {
+  const [snapshots, setSnapshots] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [view, setView] = useState(null);
+  const [snapshotId, setSnapshotId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => Promise.all([evalClient.exportSnapshots(), evalClient.exportRuns()])
+    .then(([snaps, history]) => { setSnapshots(snaps); setRuns(history); if (snaps[0] && !snapshotId) setSnapshotId(snaps[0].snapshotId); })
+    .catch(error => toast(error.message, 'error'));
+  useEffect(() => { load(); }, []);
+  async function run() {
+    if (!snapshotId) { toast('请选择已批准快照', 'error'); return; }
+    setBusy(true);
+    try {
+      const chosen = snapshots.find(s => s.snapshotId === snapshotId);
+      const created = await evalClient.startExport({projectId: chosen.projectId, snapshotId,
+        name: `export-${new Date().toLocaleString('zh-CN', {hour12: false})}`});
+      toast('导出评测完成');
+      await load();
+      const detail = await evalClient.exportRun(created.id);
+      setView(detail);
+    } catch (error) { toast(error.message, 'error'); } finally { setBusy(false); }
+  }
+  const run0 = view?.run;
+  const snapOptions = snapshots.map(s => ({value: s.snapshotId, label: `${s.projectName} · ${trim(s.snapshotId, 16)}（${s.rowCount} 条）`}));
+  const fieldColumns = [
+    {title: '判定', dataIndex: 'ok', width: 80, render: v => <span className={`eval-tag ${v ? 'ok' : 'bad'}`}>{v ? '通过' : '不通过'}</span>},
+    {title: '条款', dataIndex: 'clause', width: 90, render: text => text || '—'},
+    {title: '字段类型', dataIndex: 'fieldType', width: 140},
+    {title: '期望值', dataIndex: 'expectedValue', ellipsis: true, render: text => trim(text, 44)},
+    {title: '读回实际', dataIndex: 'actualValue', ellipsis: true, render: text => trim(text, 44)},
+  ];
+  const check = (label, value) => <span className={`eval-tag ${value ? 'ok' : 'bad'}`}>{value == null ? '—' : value ? '通过' : '不通过'}</span>;
+  return <div className="eval-observe">
+    <div className="panel panel-body eval-run-bar eval-inline-run">
+      <label className="eval-inline-field eval-export-select">已批准快照
+        <Select showSearch placeholder="选择项目快照" value={snapshotId} onChange={setSnapshotId}
+          options={snapOptions} optionFilterProp="label" style={{minWidth: 340}}/>
+      </label>
+      <UiButton className="btn btn-primary" disabled={busy || !snapshots.length} onClick={run}>{busy ? '核对中…' : '运行导出评测'}</UiButton>
+      <p className="eval-muted">只读核对：校验快照可导性 → 内存生成正文写入版 Word → 读回逐条比对。全程不推进项目阶段、不写正式导出记录。勾选/下拉字段需客户模板含 Word 控件，当前按结论枚举与答复文本判定。</p>
+    </div>
+    {run0 && <div className="panel panel-body">
+      <div className="eval-side-head"><h3>核对结论</h3><span>{check('可导出性', run0.exportable)}</span></div>
+      <div className="eval-export-checks">
+        <div><span>文件完整</span>{check(null, run0.fileComplete)}</div>
+        <div><span>条款完整</span>{check(null, run0.clauseComplete)}</div>
+        <div><span>内容一致</span>{check(null, run0.contentConsistent)}</div>
+        <div><span>定位正确</span>{check(null, run0.locationCorrect)}</div>
+        <div><span>字段通过率</span><b>{pct(run0.fieldPassRate)}</b></div>
+        <div><span>条款 / 文件</span><b>{run0.clauseCount} / {run0.fileCount}</b></div>
+      </div>
+    </div>}
+    {runs.length > 0 && <div className="panel panel-body">
+      <h3>导出评测运行（最近 {runs.length} 次）</h3>
+      <Table size="small" rowKey="id" dataSource={runs} pagination={{pageSize: 8, hideOnSinglePage: true}}
+        columns={[
+          {title: '运行', dataIndex: 'name', ellipsis: true, render: (text, row) => trim(text, 24)},
+          {title: '可导出', dataIndex: 'exportable', width: 80, render: v => check(null, v)},
+          {title: '一致', dataIndex: 'contentConsistent', width: 80, render: v => check(null, v)},
+          {title: '字段通过', dataIndex: 'fieldPassRate', width: 90, render: pct},
+          {title: '时间', dataIndex: 'startedAt', width: 150, render: stamp},
+          {title: '操作', key: 'op', width: 70, render: (_, row) =>
+            <UiButton className="btn text-link" onClick={() => evalClient.exportRun(row.id).then(d => setView(d)).catch(e => toast(e.message, 'error'))}>查看</UiButton>},
+        ]} rowClassName={row => row.id === run0?.id ? 'eval-io-run-active' : ''}/>
+    </div>}
+    {view && <div className="panel panel-body">
+      <h3>逐字段核对明细 · {trim(run0?.name, 30)}</h3>
+      <Table size="small" rowKey="id" columns={fieldColumns} dataSource={view.results || []}
+        pagination={{pageSize: 20, hideOnSinglePage: true}}/>
+    </div>}
+    {!snapshots.length && <div className="panel panel-body eval-empty"><Empty description="没有可评测的已批准快照"/>
+      <p className="eval-muted">导出评测选取项目里已批准的最终评审快照。先在 RFQ 流程中完成评审并批准快照，再回来运行。</p></div>}
+  </div>;
+}
+
 export default function EvalPage({route, toast, permissionContext}) {
   const buId = route.buId || permissionContext?.buId;
-  const [activeTab, setActiveTab] = useState('observe');
+  const [activeTab, setActiveTab] = useState('parse');
   const [datasets, setDatasets] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [runs, setRuns] = useState([]);
@@ -166,9 +356,7 @@ export default function EvalPage({route, toast, permissionContext}) {
       setView(null);
     }).catch(error => toast(error.message, 'error'));
   }
-  function openRun(id) {
-    evalClient.run(id).then(setView).catch(error => toast(error.message, 'error'));
-  }
+  function openRun(id) { evalClient.run(id).then(setView).catch(error => toast(error.message, 'error')); }
   useEffect(() => { loadDatasets(true); }, [buId]);
   useEffect(() => { loadRuns(selectedIds); }, [selectedKey]);
   useEffect(() => {
@@ -177,6 +365,9 @@ export default function EvalPage({route, toast, permissionContext}) {
       extractPrompt: current.extractPrompt || defaults.extractPrompt, answerPrompt: current.answerPrompt || defaults.answerPrompt,
     }))).catch(() => {});
   }, []);
+  function resetConfig(field) {
+    evalClient.defaultConfig().then(c => setConfig(current => ({...current, [field]: c[field]}))).catch(() => {});
+  }
 
   async function runEval() {
     if (!selectedIds.length || busy) { return; }
@@ -196,9 +387,7 @@ export default function EvalPage({route, toast, permissionContext}) {
     } catch (error) {
       toast(error.message, 'error');
       await loadRuns(selectedIds);
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   }
 
   function submitUpload() {
@@ -225,9 +414,21 @@ export default function EvalPage({route, toast, permissionContext}) {
     }).catch(error => toast(error.message, 'error'));
   }
 
+  function downloadTemplate() {
+    evalClient.template().then(({filename, blob}) => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }).catch(error => toast(error.message, 'error'));
+  }
+
   const run = view?.run;
   const results = view?.results || [];
-  const datasetOptions = datasets.map(row => ({value: row.id, label: `${row.name}（${row.caseCount} 条标注）`}));
   const datasetColumns = [
     {title: '评测集', dataIndex: 'name', ellipsis: true},
     {title: '标注数', dataIndex: 'caseCount', width: 80},
@@ -241,70 +442,72 @@ export default function EvalPage({route, toast, permissionContext}) {
     </span>},
   ];
 
-  const configPanel = <div className="eval-config-body">
-    <div className="eval-config-row">
-      <label>模型<input className="input" value={config.model} onChange={e => setConfig({...config, model: e.target.value})} placeholder="例如 deepseek-chat"/></label>
-      <label>端点 URL<input className="input" value={config.endpoint} onChange={e => setConfig({...config, endpoint: e.target.value})} placeholder="完整 Chat Completions URL"/></label>
-      <label>API Key<input className="input" type="password" value={config.apiKey} onChange={e => setConfig({...config, apiKey: e.target.value})} placeholder="留空表示当前环境已配置"/></label>
-    </div>
-    <div className="eval-prompt-head"><span>抽取 prompt（决定召回率 / 精确率）</span>
-      <UiButton className="btn text-link" onClick={() => evalClient.defaultConfig().then(c => setConfig({...config, extractPrompt: c.extractPrompt})).catch(() => {})}>恢复默认</UiButton></div>
-    <UiTextArea rows={5} value={config.extractPrompt} onChange={e => setConfig({...config, extractPrompt: e.target.value})}/>
-    <div className="eval-prompt-head"><span>应答 prompt（决定应答一致率）</span>
-      <UiButton className="btn text-link" onClick={() => evalClient.defaultConfig().then(c => setConfig({...config, answerPrompt: c.answerPrompt})).catch(() => {})}>恢复默认</UiButton></div>
-    <UiTextArea rows={4} value={config.answerPrompt} onChange={e => setConfig({...config, answerPrompt: e.target.value})}/>
-    <p className="eval-muted">每次运行独立保存 prompt/模型快照，不影响生产链路；评测为模型直出应答，不依赖知识库。</p>
-  </div>;
-
-  const observeTab = <div className="eval-observe">
-    <div className="panel panel-body eval-run-bar">
-      <label className="eval-dataset-select">评测集（可多选，一次运行覆盖全部所选）
-        <Select mode="multiple" allowClear placeholder="选择评测集，可同时选多个" value={selectedIds}
-          onChange={setSelectedIds} options={datasetOptions} maxTagCount="responsive"/>
-      </label>
-      <UiButton className="btn btn-primary" disabled={!selectedIds.length || busy} onClick={runEval}>
-        {busy ? '评测中…' : `运行评测${selectedIds.length > 1 ? `（${selectedIds.length} 个）` : ''}`}</UiButton>
-      <Collapse ghost size="small" items={[{key: 'config', label: '运行配置：模型 / API Key / 抽取与应答 prompt', children: configPanel}]}/>
-    </div>
+  const parseTab = <div className="eval-observe">
+    <ParseRunBar datasets={datasets} selectedIds={selectedIds} setSelectedIds={setSelectedIds}
+      config={config} setConfig={setConfig} busy={busy} onRun={runEval} onConfigReset={resetConfig}/>
     {run && <div className="eval-metrics">
       <MetricCard label="条款召回率" value={pct(run.extractRecall)} hint={`${run.hitCount} / ${run.caseCount} 条命中`} tone="ok"/>
       <MetricCard label="抽取精确率" value={pct(run.extractPrecision)} hint="命中 / 抽出总数"/>
-      <MetricCard label="应答一致率" value={pct(run.answerAccuracy)} hint={`${run.answerHitCount} 条一致`} tone={run.answerAccuracy != null && run.answerAccuracy < 0.6 ? 'warn' : ''}/>
       <MetricCard label="运行状态" value={run.status === 'completed' ? '完成' : run.status} hint={stamp(run.startedAt)}/>
+      <MetricCard label="参与标注" value={run.caseCount} hint="标准答案条款数"/>
     </div>}
     <RunBars runs={runs} onSelect={openRun}/>
     {results.length > 0 && <div className="panel panel-body">
-      <h3>逐条对比明细 · {trim(run?.name, 30)}</h3>
-      <Table size="small" rowKey="id" columns={resultColumns()} dataSource={results} pagination={{pageSize: 20, hideOnSinglePage: true}}/>
+      <h3>解析逐条明细 · {trim(run?.name, 30)}</h3>
+      <Table size="small" rowKey="id" columns={parseColumns()} dataSource={results} pagination={{pageSize: 20, hideOnSinglePage: true}}/>
     </div>}
     {run?.status === 'failed' && <div className="panel panel-body eval-failed">运行失败：{run.message}</div>}
-    {!runs.length && <div className="panel panel-body eval-empty">
-      <Empty description="还没有评测结果"/>
-      <p className="eval-muted">评测做的事：把「原始 RFQ 文档」交给模型，按你配置的 prompt 抽条款、生成应答，再和 Excel 里标注的「条款/位置/应答」逐条比对，算出召回率、精确率、应答一致率。</p>
+    {!runs.length && <div className="panel panel-body eval-empty"><Empty description="还没有解析评测结果"/>
+      <p className="eval-muted">把原始 RFQ 文档交给模型按 prompt 抽条款，与 Excel 标注的「条款原文」逐条比对，算条款召回率与抽取精确率。运行一次同时产出解析与生成结论两套指标。</p>
       <div className="eval-empty-steps">
-        <span><b>1</b> 先在「评测集管理」tab 上传：原始文档 + 标准答案 Excel</span>
-        <span><b>2</b> 回到这里选评测集，需要的话展开「运行配置」改模型或 prompt</span>
-        <span><b>3</b> 点「运行评测」，指标和逐条明细就会显示在这里</span>
+        <span><b>1</b> 在「评测集管理」上传：原始文档 + 标准答案 Excel</span>
+        <span><b>2</b> 这里选评测集，展开「运行配置」按需改模型或 prompt</span>
+        <span><b>3</b> 点「运行解析与结论评测」，指标与明细出现在这里及「生成结论评测」</span>
       </div>
       <UiButton className="btn btn-primary" onClick={() => setActiveTab('manage')}>去上传评测集</UiButton>
+    </div>}
+  </div>;
+
+  const answerTab = <div className="eval-observe">
+    {run && <div className="eval-metrics">
+      <MetricCard label="应答一致率" value={pct(run.answerAccuracy)} hint={`${run.answerHitCount} 条一致`}
+        tone={run.answerAccuracy != null && run.answerAccuracy < 0.6 ? 'warn' : 'ok'}/>
+      <MetricCard label="已比对条款" value={run.answerHitCount} hint="有标准结论且模型已结论"/>
+      <MetricCard label="标注总数" value={run.caseCount} hint="标准答案条款数"/>
+      <MetricCard label="运行状态" value={run.status === 'completed' ? '完成' : run.status} hint={stamp(run.startedAt)}/>
+    </div>}
+    {results.length > 0 && <div className="panel panel-body">
+      <h3>生成结论逐条明细 · {trim(run?.name, 30)}</h3>
+      <p className="eval-muted">应答为模型直出结论（满足 / 有条件满足 / 不满足 / 不适用 / 待确认），与标准答案结论直接比对；不依赖知识库。</p>
+      <Table size="small" rowKey="id" columns={answerColumns()} dataSource={results} pagination={{pageSize: 20, hideOnSinglePage: true}}/>
+    </div>}
+    {!run && <div className="panel panel-body eval-empty"><Empty description="还没有结论评测结果"/>
+      <p className="eval-muted">到「解析评测」运行一次评测，这里会展示模型生成结论与标准答案的逐条比对。</p>
+      <UiButton className="btn btn-primary" onClick={() => setActiveTab('parse')}>去运行解析评测</UiButton>
     </div>}
   </div>;
 
   const manageTab = <div className="panel panel-body eval-manage">
     <div className="eval-side-head">
       <h3>评测集（{datasets.length}）</h3>
-      <UiButton className="btn btn-primary" onClick={() => setUploadOpen(true)}>上传评测集</UiButton>
+      <span className="eval-head-actions">
+        <UiButton className="btn" onClick={downloadTemplate}>下载模板</UiButton>
+        <UiButton className="btn btn-primary" onClick={() => setUploadOpen(true)}>上传评测集</UiButton>
+      </span>
     </div>
-    <p className="eval-muted">每个评测集 = 1 份原始 RFQ 文档（.docx / .pdf，喂给模型的输入）+ 1 份标准答案 Excel（条款 / 位置 / 应答，仅用于打分）。「查看标注与结果」可分别核对原始文档、标准答案与各次运行结果。</p>
+    <p className="eval-muted">每个评测集 = 1 份原始 RFQ 文档（.docx / .pdf，喂给模型的输入）+ 1 份标准答案 Excel（条款原文 / 应答结论 / 备注，仅用于打分）。「查看标注与结果」可分别核对原始文档、标准答案与各次运行结果。</p>
     {datasets.length ? <Table size="small" rowKey="id" columns={datasetColumns} dataSource={datasets} pagination={{pageSize: 20, hideOnSinglePage: true}}/>
       : <div className="panel panel-body eval-empty"><Empty description="还没有评测集"/>
-        <p className="eval-muted">点右上角「上传评测集」，选一份原始 RFQ 文档和填好「条款 / 位置 / 应答」的 Excel（可用 `评测/RFQ评测标注模板.xlsx`）。</p>
+        <p className="eval-muted">点右上角「上传评测集」，选一份原始 RFQ 文档和填好「条款原文 / 应答结论 / 备注」的 Excel。可先「下载模板」按格式填写。</p>
       </div>}
   </div>;
 
   return <div className="eval-page">
     <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
-      {key: 'observe', label: '评测观测', children: observeTab},
+      {key: 'parse', label: '解析评测', children: parseTab},
+      {key: 'recall', label: '召回评测', children: <RecallTab toast={toast}/>},
+      {key: 'answer', label: '生成结论评测', children: answerTab},
+      {key: 'export', label: '导出评测', children: <ExportTab toast={toast}/>},
       {key: 'manage', label: '评测集管理', children: manageTab},
     ]}/>
     {uploadOpen && <Modal title="上传评测集" onClose={() => setUploadOpen(false)}
@@ -313,8 +516,9 @@ export default function EvalPage({route, toast, permissionContext}) {
       <div className="field"><label>评测集名称<input className="input" value={upload.name} onChange={e => setUpload({...upload, name: e.target.value})}/></label></div>
       <div className="field"><label>原始 RFQ 文档（.docx / .pdf）<input type="file" accept=".docx,.pdf"
         onChange={e => setUpload({...upload, document: e.target.files?.[0] || null})}/></label></div>
-      <div className="field"><label>标准答案 Excel（条款 / 位置 / 应答）<input type="file" accept=".xlsx"
-        onChange={e => setUpload({...upload, excel: e.target.files?.[0] || null})}/></label></div>
+      <div className="field"><label>标准答案 Excel（条款原文 / 应答结论 / 备注）<input type="file" accept=".xlsx"
+        onChange={e => setUpload({...upload, excel: e.target.files?.[0] || null})}/></label>
+        <UiButton className="btn text-link eval-field-link" onClick={downloadTemplate}>没有模板？点此下载</UiButton></div>
     </Modal>}
     {ioId && <DatasetIO datasetId={ioId} onClose={() => setIoId(null)} toast={toast}/>}
   </div>;

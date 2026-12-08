@@ -82,4 +82,79 @@
                 #{extractedText}, #{extractSimilarity}, #{extractHit}, #{conclusion}, #{actualAnswer},
                 #{answerSimilarity}, #{answerHit}, #{detailJson})
     </insert>
+
+    <!-- 召回评测 -->
+    <sql id="recallRunColumns">id, name, case_count, doc_count, top_n, hit_count, top1_count,
+        recall_rate, top1_rate, status, message, created_by, started_at, finished_at</sql>
+
+    <select id="listRecallRuns" resultType="com.naura.rfq.model.entity.EvalRecallRun">
+        select <include refid="recallRunColumns"/> from eval_recall_run order by started_at desc limit #{limit}
+    </select>
+
+    <select id="findRecallRun" resultType="com.naura.rfq.model.entity.EvalRecallRun">
+        select <include refid="recallRunColumns"/> from eval_recall_run where id = #{id}
+    </select>
+
+    <insert id="insertRecallRun">
+        insert into eval_recall_run (id, name, case_count, doc_count, top_n, status, created_by, started_at)
+        values (#{id}, #{name}, #{caseCount}, #{docCount}, #{topN}, #{status}, #{createdBy}, #{startedAt})
+    </insert>
+
+    <update id="updateRecallRun">
+        update eval_recall_run set hit_count = #{hitCount}, top1_count = #{top1Count},
+            recall_rate = #{recallRate}, top1_rate = #{top1Rate}, status = #{status},
+            message = #{message}, finished_at = #{finishedAt}
+        where id = #{id}
+    </update>
+
+    <select id="listRecallResults" resultType="com.naura.rfq.model.entity.EvalRecallResult">
+        select id, run_id, case_id, sort_order, clause, source_dataset, source_doc_name, hit, top1_hit, detail_json
+        from eval_recall_result where run_id = #{runId} order by sort_order
+    </select>
+
+    <insert id="insertRecallResult">
+        insert into eval_recall_result (id, run_id, case_id, sort_order, clause, source_dataset,
+                                        source_doc_name, hit, top1_hit, detail_json)
+        values (#{id}, #{runId}, #{caseId}, #{sortOrder}, #{clause}, #{sourceDataset},
+                #{sourceDocName}, #{hit}, #{top1Hit}, #{detailJson})
+    </insert>
+
+    <!-- 导出评测 -->
+    <sql id="exportRunColumns">id, name, project_id, snapshot_id, status, exportable, file_complete,
+        clause_complete, content_consistent, location_correct, clause_count, file_count,
+        field_pass_rate, message, created_by, started_at, finished_at</sql>
+
+    <select id="listExportRuns" resultType="com.naura.rfq.model.entity.EvalExportRun">
+        select <include refid="exportRunColumns"/> from eval_export_run order by started_at desc limit #{limit}
+    </select>
+
+    <select id="findExportRun" resultType="com.naura.rfq.model.entity.EvalExportRun">
+        select <include refid="exportRunColumns"/> from eval_export_run where id = #{id}
+    </select>
+
+    <insert id="insertExportRun">
+        insert into eval_export_run (id, name, project_id, snapshot_id, status, created_by, started_at)
+        values (#{id}, #{name}, #{projectId}, #{snapshotId}, #{status}, #{createdBy}, #{startedAt})
+    </insert>
+
+    <update id="updateExportRun">
+        update eval_export_run set status = #{status}, exportable = #{exportable},
+            file_complete = #{fileComplete}, clause_complete = #{clauseComplete},
+            content_consistent = #{contentConsistent}, location_correct = #{locationCorrect},
+            clause_count = #{clauseCount}, file_count = #{fileCount}, field_pass_rate = #{fieldPassRate},
+            message = #{message}, finished_at = #{finishedAt}
+        where id = #{id}
+    </update>
+
+    <select id="listExportResults" resultType="com.naura.rfq.model.entity.EvalExportResult">
+        select id, run_id, sort_order, clause, field_type, expected_value, actual_value, ok, detail_json
+        from eval_export_result where run_id = #{runId} order by sort_order
+    </select>
+
+    <insert id="insertExportResult">
+        insert into eval_export_result (id, run_id, sort_order, clause, field_type, expected_value,
+                                        actual_value, ok, detail_json)
+        values (#{id}, #{runId}, #{sortOrder}, #{clause}, #{fieldType}, #{expectedValue},
+                #{actualValue}, #{ok}, #{detailJson})
+    </insert>
 </mapper>

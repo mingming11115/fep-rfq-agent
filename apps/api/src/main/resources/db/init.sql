@@ -642,4 +642,72 @@ create table if not exists eval_result (
     constraint uk_eval_result unique (run_id, sort_order)
 );
 create index idx_eval_result_run on eval_result (run_id);
+
+-- 召回评测运行：以全部评测集文档为召回库，逐条标注检索 Top N 候选。
+create table if not exists eval_recall_run (
+    id              varchar(64) primary key,
+    name            varchar(200),
+    case_count      int          not null default 0,
+    doc_count       int          not null default 0,
+    top_n           int          not null default 5,
+    hit_count       int          not null default 0,
+    top1_count      int          not null default 0,
+    recall_rate     double,
+    top1_rate       double,
+    status          varchar(24)  not null default 'running',
+    message         varchar(2000),
+    created_by      varchar(64),
+    started_at      timestamp    not null default current_timestamp,
+    finished_at     timestamp
+);
+-- 召回评测逐条结果：候选以 JSON 数组存 detail_json（text/similarity/sourceDoc/sourceId/hit）。
+create table if not exists eval_recall_result (
+    id              varchar(64) primary key,
+    run_id          varchar(64) not null,
+    case_id         varchar(64),
+    sort_order      int          not null default 0,
+    clause          longtext,
+    source_dataset  varchar(64),
+    source_doc_name varchar(255),
+    hit             boolean      not null default false,
+    top1_hit        boolean      not null default false,
+    detail_json     text,
+    constraint uk_eval_recall_result unique (run_id, sort_order)
+);
+create index idx_eval_recall_result_run on eval_recall_result (run_id);
+
+-- 导出评测运行：只读校验快照 + 生成 Word + 读回比对，绝不推进项目阶段。
+create table if not exists eval_export_run (
+    id                varchar(64) primary key,
+    name              varchar(200),
+    project_id        varchar(64),
+    snapshot_id       varchar(128),
+    status            varchar(24)  not null default 'running',
+    exportable        boolean,
+    file_complete     boolean,
+    clause_complete   boolean,
+    content_consistent boolean,
+    location_correct  boolean,
+    clause_count      int          not null default 0,
+    file_count        int          not null default 0,
+    field_pass_rate   double,
+    message           varchar(2000),
+    created_by        varchar(64),
+    started_at        timestamp    not null default current_timestamp,
+    finished_at       timestamp
+);
+-- 导出评测逐条结果：每条快照 row 的三类字段判定与读回比对。
+create table if not exists eval_export_result (
+    id              varchar(64) primary key,
+    run_id          varchar(64) not null,
+    sort_order      int          not null default 0,
+    clause          varchar(255),
+    field_type      varchar(32),
+    expected_value  longtext,
+    actual_value    longtext,
+    ok              boolean      not null default false,
+    detail_json     text,
+    constraint uk_eval_export_result unique (run_id, sort_order)
+);
+create index idx_eval_export_result_run on eval_export_result (run_id);
 -- RFQ_EVAL_SCHEMA_END

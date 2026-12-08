@@ -2,6 +2,10 @@ package com.naura.rfq.mapper;
 
 import com.naura.rfq.model.entity.EvalCase;
 import com.naura.rfq.model.entity.EvalDataset;
+import com.naura.rfq.model.entity.EvalExportResult;
+import com.naura.rfq.model.entity.EvalExportRun;
+import com.naura.rfq.model.entity.EvalRecallResult;
+import com.naura.rfq.model.entity.EvalRecallRun;
 import com.naura.rfq.model.entity.EvalResult;
 import com.naura.rfq.model.entity.EvalRun;
 import java.util.List;
@@ -36,4 +40,30 @@ public interface EvalMapper {
     List<EvalResult> listResults(@Param("runId") String runId);
 
     void insertResult(EvalResult result);
+
+    // ---------- 召回评测 ----------
+    List<EvalRecallRun> listRecallRuns(@Param("limit") int limit);
+
+    EvalRecallRun findRecallRun(@Param("id") String id);
+
+    void insertRecallRun(EvalRecallRun run);
+
+    void updateRecallRun(EvalRecallRun run);
+
+    List<EvalRecallResult> listRecallResults(@Param("runId") String runId);
+
+    void insertRecallResult(EvalRecallResult result);
+
+    // ---------- 导出评测 ----------
+    List<EvalExportRun> listExportRuns(@Param("limit") int limit);
+
+    EvalExportRun findExportRun(@Param("id") String id);
+
+    void insertExportRun(EvalExportRun run);
+
+    void updateExportRun(EvalExportRun run);
+
+    List<EvalExportResult> listExportResults(@Param("runId") String runId);
+
+    void insertExportResult(EvalExportResult result);
 }
