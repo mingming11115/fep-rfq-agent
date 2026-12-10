@@ -27,27 +27,27 @@
     <delete id="deleteDataset">delete from eval_dataset where id = #{id}</delete>
 
     <select id="listCases" resultType="com.naura.rfq.model.entity.EvalCase">
-        select id, dataset_id, sort_order, clause, location, expected_answer,
+        select id, dataset_id, sort_order, clause, spec, location, expected_answer,
                kind, context, expect_doc, expect_anchor
         from eval_case where dataset_id = #{datasetId} order by sort_order
     </select>
 
     <select id="listCasesByKind" resultType="com.naura.rfq.model.entity.EvalCase">
-        select id, dataset_id, sort_order, clause, location, expected_answer,
+        select id, dataset_id, sort_order, clause, spec, location, expected_answer,
                kind, context, expect_doc, expect_anchor
         from eval_case where dataset_id = #{datasetId} and kind = #{kind} order by sort_order
     </select>
 
     <select id="listAllCasesByKind" resultType="com.naura.rfq.model.entity.EvalCase">
-        select id, dataset_id, sort_order, clause, location, expected_answer,
+        select id, dataset_id, sort_order, clause, spec, location, expected_answer,
                kind, context, expect_doc, expect_anchor
         from eval_case where kind = #{kind} order by dataset_id, sort_order
     </select>
 
     <insert id="insertCase">
-        insert into eval_case (id, dataset_id, sort_order, clause, location, expected_answer,
+        insert into eval_case (id, dataset_id, sort_order, clause, spec, location, expected_answer,
                                kind, context, expect_doc, expect_anchor)
-        values (#{id}, #{datasetId}, #{sortOrder}, #{clause}, #{location}, #{expectedAnswer},
+        values (#{id}, #{datasetId}, #{sortOrder}, #{clause}, #{spec}, #{location}, #{expectedAnswer},
                 #{kind}, #{context}, #{expectDoc}, #{expectAnchor})
     </insert>
 

@@ -22,9 +22,9 @@ const METRIC_BARS = [['extractRecall', '召回率'], ['extractPrecision', '精�
 // 每个评测环节一行：环节 / 输入 / 标注集（这个环节要用的标注 Excel）
 const EVAL_STAGES = [
   {kind: 'extraction', name: '解析', uploadable: true, template: 'extraction',
-   templateLabel: '解析模板（条款原文 + 应答结论 + 备注）',
+   templateLabel: '解析模板（条款原文 + 规格 + 应答结论 + 备注）',
    input: '原始 RFQ 文档切块，按抽取 prompt 逐条抽条款',
-   labelSet: '条款原文 / 应答结论 / 备注 Excel'},
+   labelSet: '条款原文 / 规格 / 应答结论 / 备注 Excel'},
   {kind: 'e2e', name: '端到端', uploadable: true, template: 'e2e',
    templateLabel: '端到端模板（条款原文 + 应答结论 + 备注）',
    input: '原始 RFQ 文档切块 → 真实抽取 → 生产知识库比对',
@@ -139,6 +139,7 @@ function DatasetIO({datasetId, onClose, toast}) {
           columns={[
             {title: '序号', dataIndex: 'sortOrder', width: 60},
             {title: '条款原文', dataIndex: 'clause', ellipsis: true, render: text => trim(text, 40)},
+            {title: '规格', dataIndex: 'spec', ellipsis: true, render: text => text ? trim(text, 30) : '—'},
             {title: '应答结论', dataIndex: 'expectedAnswer', width: 100, render: text => text || '—'},
             {title: '备注', dataIndex: 'location', ellipsis: true, render: text => trim(text, 30)},
           ]}/>

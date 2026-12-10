@@ -594,6 +594,7 @@ create table if not exists eval_case (
     dataset_id      varchar(64) not null,
     sort_order      int         not null default 0,
     clause          longtext,
+    spec            longtext,
     location        varchar(255),
     expected_answer longtext,
     kind            varchar(16) not null default 'extraction',
@@ -605,6 +606,7 @@ create table if not exists eval_case (
 create index idx_eval_case_dataset on eval_case (dataset_id);
 -- 存量库补列：一个评测集可挂多份 Excel，每份按用途打 kind（extraction / answer / recall）
 alter table eval_case add column kind varchar(16) not null default 'extraction';
+alter table eval_case add column spec longtext;
 alter table eval_case add column context longtext;
 alter table eval_case add column expect_doc varchar(255);
 alter table eval_case add column expect_anchor varchar(255);

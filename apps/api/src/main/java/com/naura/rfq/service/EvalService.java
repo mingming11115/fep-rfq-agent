@@ -59,6 +59,8 @@ public class EvalService {
     private static final int PREVIEW_MAX_CHARS = 12000;
 
     private static final String CLAUSE_HEADER = "条款";
+    /** 解析标注用的「规格」列：标注这条条款的标准规格，供后续字段判定使用。 */
+    private static final String SPEC_HEADER = "规格";
     private static final String REMARK_HEADER = "备注";
     private static final String LOCATION_HEADER = "位置";
     private static final String ANSWER_HEADER = "应答";
@@ -107,7 +109,7 @@ public class EvalService {
     /** 标注模板下载：文件名与 xlsx 字节。 */
     public record TemplateFile(String name, byte[] bytes) {}
     /** 标准 Excel 解析出的一行标注；kind 由表头识别，决定这份 Excel 服务哪个评测环节。 */
-    private record EvalCaseRow(String kind, String clause, String location, String answer,
+    private record EvalCaseRow(String kind, String clause, String spec, String location, String answer,
             String context, String expectDoc, String expectAnchor) {}
 
     // ---------- 评测集管理 ----------
@@ -242,6 +244,7 @@ public class EvalService {
             evalCase.setSortOrder(i);
             evalCase.setKind(rows.get(i).kind());
             evalCase.setClause(rows.get(i).clause());
+            evalCase.setSpec(blankToNull(rows.get(i).spec()));
             evalCase.setLocation(rows.get(i).location());
             evalCase.setExpectedAnswer(normalizeConclusion(rows.get(i).answer()));
             evalCase.setContext(blankToNull(rows.get(i).context()));
@@ -560,6 +563,7 @@ public class EvalService {
         List<String> header = switch (kind) {
             case EvalCase.KIND_RECALL -> List.of("查询", "期望文档", "期望段落", "备注");
             case EvalCase.KIND_ANSWER -> List.of("条款原文", "应答结论", "参考依据", "备注");
+            case EvalCase.KIND_EXTRACTION -> List.of("条款原文", "规格", "应答结论", "备注");
             default -> List.of("条款原文", "应答结论", "备注");
         };
         Row row = sheet.createRow(0);
@@ -582,6 +586,12 @@ public class EvalService {
                         "满足", "本机型额定负载 8 kg，连续工况 12 小时验证通过。", "示例行，上传前请替换");
                 writeExampleRow(sheet, 2, "切割精度应满足 ±0.02 mm，重复定位精度 ±0.01 mm。",
                         "有条件满足", "标准精度 ±0.03 mm，需选配高精度组件才能达到 ±0.02 mm。", "示例行，上传前请替换");
+            }
+            case EvalCase.KIND_EXTRACTION -> {
+                writeExampleRow(sheet, 1, "设备额定负载应不低于 5 kg，并能在连续 8 小时工况下稳定运行。",
+                        "额定负载 ≥ 5 kg；连续工况 8 h", "满足", "示例行，上传前请删除或替换为真实条款");
+                writeExampleRow(sheet, 2, "主轴转速范围应覆盖 8000 rpm 至 24000 rpm，且支持无级调速。",
+                        "转速 8000–24000 rpm；无级调速", "有条件满足", "示例行，上传前请删除或替换为真实条款");
             }
             default -> {
                 writeExampleRow(sheet, 1, "设备额定负载应不低于 5 kg，并能在连续 8 小时工况下稳定运行。",
@@ -652,6 +662,11 @@ public class EvalService {
                 new String[]{"条款原文", "从 RFQ 文档逐条抄录的条款原文，一行一条；真实抽取结果与本列比对"},
                 new String[]{"应答结论", "从 5 个值中选一个；端到端评测用它做最终验收结论"},
                 new String[]{"备注", "可选，条款位置或补充说明，仅展示不参与打分"});
+            case EvalCase.KIND_EXTRACTION -> List.of(
+                new String[]{"条款原文", "从 RFQ 文档逐条抄录的条款原文，一行一条；模型抽取结果与本列比对，算召回率与精确率"},
+                new String[]{"规格", "这条条款的标准规格/关键事实（数值、单位、比较符、否定、主体），供后续字段级判定使用；当前不参与打分，仅随标注保存并展示"},
+                new String[]{"应答结论", "可选；解析评测只看条款原文，不看这一列（端到端评测请上传「端到端」标注）"},
+                new String[]{"备注", "可选，条款位置或补充说明，仅展示不参与打分"});
             default -> List.of(
                 new String[]{"条款原文", "从 RFQ 文档逐条抄录的条款原文，一行一条；模型抽取结果与本列比对，算召回率与精确率"},
                 new String[]{"应答结论", "可选；解析评测只看条款原文，不看这一列（端到端评测请上传「端到端」标注）"},
@@ -720,6 +735,7 @@ public class EvalService {
             DataFormatter formatter = new DataFormatter();
             Row header = sheet.getRow(sheet.getFirstRowNum());
             int clauseCol = -1;
+            int specCol = -1;
             int locationCol = -1;
             int answerCol = -1;
             int contextCol = -1;
@@ -741,6 +757,8 @@ public class EvalService {
                     contextCol = cell.getColumnIndex();
                 } else if (text.contains(CLAUSE_HEADER)) {
                     clauseCol = cell.getColumnIndex();
+                } else if (text.contains(SPEC_HEADER)) {
+                    specCol = cell.getColumnIndex();
                 } else if (text.contains(REMARK_HEADER) || text.contains(LOCATION_HEADER)) {
                     locationCol = cell.getColumnIndex();
                 } else if (text.contains(ANSWER_HEADER)) {
@@ -768,9 +786,10 @@ public class EvalService {
                 if (text.isEmpty()) {
                     continue;
                 }
-                rows.add(new EvalCaseRow(kind, text, read(row, formatter, locationCol),
-                        read(row, formatter, answerCol), read(row, formatter, contextCol),
-                        read(row, formatter, expectDocCol), read(row, formatter, expectAnchorCol)));
+                rows.add(new EvalCaseRow(kind, text, read(row, formatter, specCol),
+                        read(row, formatter, locationCol), read(row, formatter, answerCol),
+                        read(row, formatter, contextCol), read(row, formatter, expectDocCol),
+                        read(row, formatter, expectAnchorCol)));
             }
             if (rows.isEmpty()) {
                 throw new BusinessException(400, "Excel 中没有有效的标注行");
