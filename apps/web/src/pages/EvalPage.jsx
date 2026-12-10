@@ -30,9 +30,9 @@ const EVAL_STAGES = [
    input: '原始 RFQ 文档切块 → 真实抽取 → 生产知识库比对',
    labelSet: '条款原文 / 应答结论 / 备注 Excel'},
   {kind: 'answer', name: '生成结论', uploadable: true, template: 'answer',
-   templateLabel: '生成结论模板（条款原文 + 应答结论 + 参考依据）',
-   input: '抽到的条款原文 + 标注里的参考依据，送模型判结论',
-   labelSet: '条款原文 / 应答结论 / 参考依据 Excel'},
+   templateLabel: '生成结论模板（条款原文 + 参考依据JSON + 应答结论）',
+   input: '抽到的条款原文 + 标注里的参考依据(JSON)，送模型判结论',
+   labelSet: '条款原文 / 参考依据JSON / 应答结论 Excel'},
   {kind: 'recall', name: '召回', uploadable: true, template: 'recall',
    templateLabel: '召回模板（查询 + 期望文档 + 期望段落）',
    input: '标注里的改写查询 + 全部评测集文档块',
@@ -638,7 +638,7 @@ export default function EvalPage({route, toast, permissionContext}) {
     {!answerRuns.length && <div className="panel panel-body eval-empty"><Empty description="还没有结论评测结果"/>
       <p className="eval-muted">选评测集、配应答 prompt，点「运行生成结论评测」。模型直出结论与标准答案逐条比对，抽取阶段用默认 prompt 仅定位命中条款。</p>
       <div className="eval-empty-steps">
-        <span><b>1</b> 标准答案 Excel 需含「应答结论」列，另建议加「参考依据」列（该条款应依据的知识条目）</span>
+        <span><b>1</b> 标准答案 Excel 需含「参考依据」列（JSON 数组，含 source/content，原样注入模型）与「应答结论」列</span>
         <span><b>2</b> 选评测集，展开「运行配置」按需改应答 prompt</span>
         <span><b>3</b> 点「运行生成结论评测」，指标与明细出现在这里</span>
       </div>

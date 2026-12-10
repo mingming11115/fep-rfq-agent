@@ -562,7 +562,7 @@ public class EvalService {
     private void writeTemplateHeader(Sheet sheet, String kind) {
         List<String> header = switch (kind) {
             case EvalCase.KIND_RECALL -> List.of("查询", "期望文档", "期望段落", "备注");
-            case EvalCase.KIND_ANSWER -> List.of("条款原文", "应答结论", "参考依据", "备注");
+            case EvalCase.KIND_ANSWER -> List.of("条款原文", "参考依据", "应答结论");
             case EvalCase.KIND_EXTRACTION -> List.of("条款原文", "规格", "应答结论", "备注");
             default -> List.of("条款原文", "应答结论", "备注");
         };
@@ -583,9 +583,11 @@ public class EvalService {
             }
             case EvalCase.KIND_ANSWER -> {
                 writeExampleRow(sheet, 1, "设备额定负载应不低于 5 kg，并能在连续 8 小时工况下稳定运行。",
-                        "满足", "本机型额定负载 8 kg，连续工况 12 小时验证通过。", "示例行，上传前请替换");
+                        "[{\"source\":\"机型能力库\",\"content\":\"本机型额定负载 8 kg，连续工况 12 小时验证通过。\"}]",
+                        "满足");
                 writeExampleRow(sheet, 2, "切割精度应满足 ±0.02 mm，重复定位精度 ±0.01 mm。",
-                        "有条件满足", "标准精度 ±0.03 mm，需选配高精度组件才能达到 ±0.02 mm。", "示例行，上传前请替换");
+                        "[{\"source\":\"标准回复\",\"content\":\"标准精度 ±0.03 mm，需选配高精度组件才能达到 ±0.02 mm。\"}]",
+                        "有条件满足");
             }
             case EvalCase.KIND_EXTRACTION -> {
                 writeExampleRow(sheet, 1, "设备额定负载应不低于 5 kg，并能在连续 8 小时工况下稳定运行。",
@@ -655,9 +657,8 @@ public class EvalService {
                 new String[]{"备注", "可选，仅展示不参与打分"});
             case EvalCase.KIND_ANSWER -> List.of(
                 new String[]{"条款原文", "从 RFQ 文档逐条抄录的条款原文，一行一条"},
-                new String[]{"应答结论", "从 5 个值中选一个；模型结论与本列直接比对，算应答一致率"},
-                new String[]{"参考依据", "这条条款应依据的知识条目内容，会注入模型 prompt；留空则退化为无依据判断"},
-                new String[]{"备注", "可选，条款位置或补充说明，仅展示不参与打分"});
+                new String[]{"参考依据", "JSON 数组字符串，每条含 source/content 等字段；原样注入模型 prompt 作为判断依据。例：[{\"source\":\"机型能力库\",\"content\":\"额定负载 8 kg\"}]；留空则退化为无依据判断"},
+                new String[]{"应答结论", "从 5 个值中选一个；模型结论与本列直接比对，算应答一致率"});
             case EvalCase.KIND_E2E -> List.of(
                 new String[]{"条款原文", "从 RFQ 文档逐条抄录的条款原文，一行一条；真实抽取结果与本列比对"},
                 new String[]{"应答结论", "从 5 个值中选一个；端到端评测用它做最终验收结论"},
