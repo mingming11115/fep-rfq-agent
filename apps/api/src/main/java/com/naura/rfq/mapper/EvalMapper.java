@@ -2,6 +2,8 @@ package com.naura.rfq.mapper;
 
 import com.naura.rfq.model.entity.EvalCase;
 import com.naura.rfq.model.entity.EvalDataset;
+import com.naura.rfq.model.entity.EvalE2EResult;
+import com.naura.rfq.model.entity.EvalE2ERun;
 import com.naura.rfq.model.entity.EvalExportResult;
 import com.naura.rfq.model.entity.EvalExportRun;
 import com.naura.rfq.model.entity.EvalRecallResult;
@@ -25,11 +27,16 @@ public interface EvalMapper {
 
     List<EvalCase> listCases(@Param("datasetId") String datasetId);
 
+    List<EvalCase> listCasesByKind(@Param("datasetId") String datasetId, @Param("kind") String kind);
+
+    List<EvalCase> listAllCasesByKind(@Param("kind") String kind);
+
     void insertCase(EvalCase evalCase);
 
     void deleteCases(@Param("datasetId") String datasetId);
 
-    List<EvalRun> listRuns(@Param("datasetId") String datasetId, @Param("limit") int limit);
+    List<EvalRun> listRuns(@Param("datasetId") String datasetId, @Param("runType") String runType,
+            @Param("limit") int limit);
 
     EvalRun findRun(@Param("id") String id);
 
@@ -66,4 +73,17 @@ public interface EvalMapper {
     List<EvalExportResult> listExportResults(@Param("runId") String runId);
 
     void insertExportResult(EvalExportResult result);
+
+    // ---------- 端到端评测 ----------
+    List<EvalE2ERun> listE2ERuns(@Param("limit") int limit);
+
+    EvalE2ERun findE2ERun(@Param("id") String id);
+
+    void insertE2ERun(EvalE2ERun run);
+
+    void updateE2ERun(EvalE2ERun run);
+
+    List<EvalE2EResult> listE2EResults(@Param("runId") String runId);
+
+    void insertE2EResult(EvalE2EResult result);
 }

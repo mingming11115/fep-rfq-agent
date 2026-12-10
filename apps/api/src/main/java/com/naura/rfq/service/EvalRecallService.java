@@ -66,13 +66,15 @@ public class EvalRecallService {
         access.requireSystemAdmin(user);
         int topN = request.topN() == null ? 5 : Math.max(1, Math.min(request.topN(), MAX_TOP_N));
         List<EvalDataset> datasets = evalRecords.listDatasets(null, true);
-        List<EvalCase> cases = collectCases(datasets);
+        List<EvalCase> recallCases = evalRecords.listAllCasesByKind(EvalCase.KIND_RECALL);
+        boolean recallMode = !recallCases.isEmpty();
+        List<EvalCase> cases = recallMode ? recallCases : collectCases(datasets);
         EvalRecallRun run = newRun(user, request, topN, cases.size(), datasets.size());
         try {
             if (cases.isEmpty()) {
                 throw new BusinessException(400, "评测集中没有标注用例");
             }
-            executeRun(run, cases, buildCorpus(datasets), topN);
+            executeRun(run, cases, buildCorpus(datasets), topN, recallMode);
         } catch (Exception exception) {
             log.error("eval.recall.failed 召回评测失败 runId={}", run.getId(), exception);
             failRun(run, "召回评测失败：" + exception.getMessage());
@@ -132,7 +134,8 @@ public class EvalRecallService {
     }
 
     /** 逐条检索：对每条标注排序取 Top N，判定命中并落库，最后汇总指标。 */
-    private void executeRun(EvalRecallRun run, List<EvalCase> cases, List<Candidate> corpus, int topN) {
+    private void executeRun(EvalRecallRun run, List<EvalCase> cases, List<Candidate> corpus, int topN,
+            boolean recallMode) {
         Map<String, EvalDataset> datasetById = new HashMap<>();
         for (EvalDataset dataset : evalRecords.listDatasets(null, true)) {
             datasetById.put(dataset.getId(), dataset);
@@ -142,8 +145,8 @@ public class EvalRecallService {
         for (int i = 0; i < cases.size(); i++) {
             EvalCase evalCase = cases.get(i);
             List<Candidate> ranked = rank(evalCase.getClause(), corpus, topN);
-            boolean[] flags = judge(ranked, evalCase.getDatasetId());
-            evalRecords.insertRecallResult(resultRow(run, evalCase, i, ranked, datasetById, flags));
+            boolean[] flags = judge(ranked, evalCase, recallMode);
+            evalRecords.insertRecallResult(resultRow(run, evalCase, i, ranked, datasetById, flags, recallMode));
             if (flags[0]) { hits++; }
             if (flags[1]) { top1++; }
         }
@@ -163,23 +166,46 @@ public class EvalRecallService {
         return scored.size() > topN ? new ArrayList<>(scored.subList(0, topN)) : scored;
     }
 
-    /** 命中：Top N 中有来自正确评测集且相似度达阈值的候选；Top1：首位即正确。 */
-    private boolean[] judge(List<Candidate> ranked, String datasetId) {
-        boolean top1 = !ranked.isEmpty() && isHit(ranked.get(0), datasetId);
+    /**
+     * 命中判定。召回标注模式（有「查询/期望文档」列）：候选须来自期望文档，
+     * 且与「期望段落」相似度达阈值（未填期望段落时退化为查询相似度）；
+     * 旧模式（无召回标注）：候选须来自同一评测集且相似度达阈值。
+     */
+    private boolean[] judge(List<Candidate> ranked, EvalCase evalCase, boolean recallMode) {
+        boolean top1 = !ranked.isEmpty() && isHit(ranked.get(0), evalCase, recallMode);
         boolean hit = false;
         for (Candidate candidate : ranked) {
-            if (isHit(candidate, datasetId)) { hit = true; break; }
+            if (isHit(candidate, evalCase, recallMode)) { hit = true; break; }
         }
         return new boolean[]{hit, top1};
     }
 
-    private static boolean isHit(Candidate candidate, String datasetId) {
-        return candidate.similarity() >= HIT_THRESHOLD && datasetId.equals(candidate.datasetId());
+    private boolean isHit(Candidate candidate, EvalCase evalCase, boolean recallMode) {
+        if (recallMode) {
+            if (!docMatches(candidate.docName(), evalCase.getExpectDoc())) {
+                return false;
+            }
+            if (evalCase.getExpectAnchor() != null && !evalCase.getExpectAnchor().isBlank()) {
+                return similarity(evalCase.getExpectAnchor(), candidate.text()) >= HIT_THRESHOLD;
+            }
+            return candidate.similarity() >= HIT_THRESHOLD;
+        }
+        return candidate.similarity() >= HIT_THRESHOLD && evalCase.getDatasetId().equals(candidate.datasetId());
+    }
+
+    /** 期望文档为空表示不限；否则按文件名互含判定（忽略大小写与空格）。 */
+    private static boolean docMatches(String docName, String expectDoc) {
+        if (expectDoc == null || expectDoc.isBlank()) {
+            return true;
+        }
+        String left = docName == null ? "" : docName.replaceAll("\\s+", "").toLowerCase();
+        String right = expectDoc.replaceAll("\\s+", "").toLowerCase();
+        return left.contains(right) || right.contains(left);
     }
 
     /** 组装一条召回结果，候选明细序列化进 detail_json。 */
     private EvalRecallResult resultRow(EvalRecallRun run, EvalCase evalCase, int order,
-            List<Candidate> ranked, Map<String, EvalDataset> datasetById, boolean[] flags) {
+            List<Candidate> ranked, Map<String, EvalDataset> datasetById, boolean[] flags, boolean recallMode) {
         EvalRecallResult row = new EvalRecallResult();
         row.setId(Ids.next("EVALRR"));
         row.setRunId(run.getId());
@@ -188,25 +214,32 @@ public class EvalRecallService {
         row.setClause(evalCase.getClause());
         row.setSourceDataset(evalCase.getDatasetId());
         EvalDataset owner = datasetById.get(evalCase.getDatasetId());
-        row.setSourceDocName(owner == null ? null : owner.getDocName());
+        row.setSourceDocName(recallMode && evalCase.getExpectDoc() != null
+                ? evalCase.getExpectDoc() : (owner == null ? null : owner.getDocName()));
         row.setHit(flags[0]);
         row.setTop1Hit(flags[1]);
-        row.setDetailJson(candidatesJson(ranked, evalCase.getDatasetId()));
+        row.setDetailJson(candidatesJson(ranked, evalCase, recallMode));
         return row;
     }
 
-    private String candidatesJson(List<Candidate> ranked, String datasetId) {
+    private String candidatesJson(List<Candidate> ranked, EvalCase evalCase, boolean recallMode) {
         ArrayNode array = json.createArrayNode();
         int rank = 1;
         for (Candidate candidate : ranked) {
             ObjectNode item = array.addObject();
+            boolean hit = isHit(candidate, evalCase, recallMode);
             item.put("rank", rank++);
             item.put("text", candidate.text());
             item.put("similarity", round(candidate.similarity()));
             item.put("sourceDoc", candidate.docName());
             item.put("sourceId", candidate.datasetId());
-            item.put("correctFile", datasetId.equals(candidate.datasetId()));
-            item.put("hit", isHit(candidate, datasetId));
+            item.put("correctFile", recallMode
+                    ? docMatches(candidate.docName(), evalCase.getExpectDoc())
+                    : evalCase.getDatasetId().equals(candidate.datasetId()));
+            if (recallMode && evalCase.getExpectAnchor() != null && !evalCase.getExpectAnchor().isBlank()) {
+                item.put("anchorSimilarity", round(similarity(evalCase.getExpectAnchor(), candidate.text())));
+            }
+            item.put("hit", hit);
         }
         return array.toString();
     }

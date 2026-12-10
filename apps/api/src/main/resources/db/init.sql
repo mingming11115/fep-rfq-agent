@@ -596,13 +596,23 @@ create table if not exists eval_case (
     clause          longtext,
     location        varchar(255),
     expected_answer longtext,
+    kind            varchar(16) not null default 'extraction',
+    context         longtext,
+    expect_doc      varchar(255),
+    expect_anchor   varchar(255),
     constraint uk_eval_case unique (dataset_id, sort_order)
 );
 create index idx_eval_case_dataset on eval_case (dataset_id);
+-- 存量库补列：一个评测集可挂多份 Excel，每份按用途打 kind（extraction / answer / recall）
+alter table eval_case add column kind varchar(16) not null default 'extraction';
+alter table eval_case add column context longtext;
+alter table eval_case add column expect_doc varchar(255);
+alter table eval_case add column expect_anchor varchar(255);
 
 create table if not exists eval_run (
     id                varchar(64) primary key,
     dataset_id        varchar(64) not null,
+    run_type          varchar(16)  not null default 'parse',
     name              varchar(200),
     prompt            longtext,
     model             varchar(200),
@@ -622,6 +632,8 @@ create table if not exists eval_run (
     finished_at       timestamp
 );
 create index idx_eval_run_dataset on eval_run (dataset_id, started_at desc);
+-- 运行类型：parse=解析抽取评测、answer=生成结论评测；老库补列（重复执行报错由 continue-on-error 跳过）。
+alter table eval_run add column run_type varchar(16) not null default 'parse';
 
 create table if not exists eval_result (
     id                 varchar(64) primary key,
@@ -710,4 +722,49 @@ create table if not exists eval_export_result (
     constraint uk_eval_export_result unique (run_id, sort_order)
 );
 create index idx_eval_export_result_run on eval_export_result (run_id);
+
+-- 端到端评测运行：走生产同源抽取 + 真实比对引擎，按标准答案验收全链路。
+create table if not exists eval_e2e_run (
+    id                    varchar(64) primary key,
+    name                  varchar(200),
+    dataset_id            varchar(64) not null,
+    bu_id                 varchar(64),
+    order_json            varchar(500),
+    thresholds_json       varchar(1000),
+    status                varchar(24)  not null default 'running',
+    case_count            int          not null default 0,
+    extracted_count       int          not null default 0,
+    extract_hit_count     int          not null default 0,
+    conclusion_hit_count  int          not null default 0,
+    comparable_count      int          not null default 0,
+    pass_count            int          not null default 0,
+    extract_recall        double,
+    conclusion_accuracy   double,
+    e2e_pass_rate         double,
+    message               varchar(2000),
+    created_by            varchar(64),
+    started_at            timestamp    not null default current_timestamp,
+    finished_at           timestamp
+);
+create index idx_eval_e2e_run_dataset on eval_e2e_run (dataset_id, started_at desc);
+-- 端到端评测逐条结果：抽取命中、真实比对命中库/结论、验收判定与中间产物。
+create table if not exists eval_e2e_result (
+    id                 varchar(64) primary key,
+    run_id             varchar(64) not null,
+    case_id            varchar(64),
+    sort_order         int         not null default 0,
+    clause             longtext,
+    expected_answer    longtext,
+    extracted_text     longtext,
+    extract_similarity double,
+    extract_hit        boolean     not null default false,
+    matched_library    varchar(32),
+    matched_conclusion varchar(64),
+    draft              longtext,
+    conclusion_hit     boolean     not null default false,
+    e2e_pass           boolean     not null default false,
+    detail_json        text,
+    constraint uk_eval_e2e_result unique (run_id, sort_order)
+);
+create index idx_eval_e2e_result_run on eval_e2e_result (run_id);
 -- RFQ_EVAL_SCHEMA_END

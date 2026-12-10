@@ -27,35 +27,51 @@
     <delete id="deleteDataset">delete from eval_dataset where id = #{id}</delete>
 
     <select id="listCases" resultType="com.naura.rfq.model.entity.EvalCase">
-        select id, dataset_id, sort_order, clause, location, expected_answer
+        select id, dataset_id, sort_order, clause, location, expected_answer,
+               kind, context, expect_doc, expect_anchor
         from eval_case where dataset_id = #{datasetId} order by sort_order
     </select>
 
+    <select id="listCasesByKind" resultType="com.naura.rfq.model.entity.EvalCase">
+        select id, dataset_id, sort_order, clause, location, expected_answer,
+               kind, context, expect_doc, expect_anchor
+        from eval_case where dataset_id = #{datasetId} and kind = #{kind} order by sort_order
+    </select>
+
+    <select id="listAllCasesByKind" resultType="com.naura.rfq.model.entity.EvalCase">
+        select id, dataset_id, sort_order, clause, location, expected_answer,
+               kind, context, expect_doc, expect_anchor
+        from eval_case where kind = #{kind} order by dataset_id, sort_order
+    </select>
+
     <insert id="insertCase">
-        insert into eval_case (id, dataset_id, sort_order, clause, location, expected_answer)
-        values (#{id}, #{datasetId}, #{sortOrder}, #{clause}, #{location}, #{expectedAnswer})
+        insert into eval_case (id, dataset_id, sort_order, clause, location, expected_answer,
+                               kind, context, expect_doc, expect_anchor)
+        values (#{id}, #{datasetId}, #{sortOrder}, #{clause}, #{location}, #{expectedAnswer},
+                #{kind}, #{context}, #{expectDoc}, #{expectAnchor})
     </insert>
 
     <delete id="deleteCases">delete from eval_case where dataset_id = #{datasetId}</delete>
 
+    <sql id="runColumns">id, dataset_id, run_type, name, prompt, model, endpoint, thresholds_json, order_json, status,
+        extract_recall, extract_precision, answer_accuracy, case_count, hit_count,
+        answer_hit_count, message, created_by, started_at, finished_at</sql>
+
     <select id="listRuns" resultType="com.naura.rfq.model.entity.EvalRun">
-        select id, dataset_id, name, prompt, model, endpoint, thresholds_json, order_json, status,
-               extract_recall, extract_precision, answer_accuracy, case_count, hit_count,
-               answer_hit_count, message, created_by, started_at, finished_at
-        from eval_run where dataset_id = #{datasetId} order by started_at desc limit #{limit}
+        select <include refid="runColumns"/> from eval_run
+        where dataset_id = #{datasetId}
+        <if test="runType != null and runType != ''"> and run_type = #{runType}</if>
+        order by started_at desc limit #{limit}
     </select>
 
     <select id="findRun" resultType="com.naura.rfq.model.entity.EvalRun">
-        select id, dataset_id, name, prompt, model, endpoint, thresholds_json, order_json, status,
-               extract_recall, extract_precision, answer_accuracy, case_count, hit_count,
-               answer_hit_count, message, created_by, started_at, finished_at
-        from eval_run where id = #{id}
+        select <include refid="runColumns"/> from eval_run where id = #{id}
     </select>
 
     <insert id="insertRun">
-        insert into eval_run (id, dataset_id, name, prompt, model, endpoint, thresholds_json, order_json,
+        insert into eval_run (id, dataset_id, run_type, name, prompt, model, endpoint, thresholds_json, order_json,
                               status, case_count, created_by, started_at)
-        values (#{id}, #{datasetId}, #{name}, #{prompt}, #{model}, #{endpoint}, #{thresholdsJson}, #{orderJson},
+        values (#{id}, #{datasetId}, #{runType}, #{name}, #{prompt}, #{model}, #{endpoint}, #{thresholdsJson}, #{orderJson},
                 #{status}, #{caseCount}, #{createdBy}, #{startedAt})
     </insert>
 
@@ -156,5 +172,49 @@
                                         actual_value, ok, detail_json)
         values (#{id}, #{runId}, #{sortOrder}, #{clause}, #{fieldType}, #{expectedValue},
                 #{actualValue}, #{ok}, #{detailJson})
+    </insert>
+
+    <!-- 端到端评测 -->
+    <sql id="e2eRunColumns">id, name, dataset_id, bu_id, order_json, thresholds_json, status, case_count,
+        extracted_count, extract_hit_count, conclusion_hit_count, comparable_count, pass_count,
+        extract_recall, conclusion_accuracy, e2e_pass_rate, message, created_by, started_at, finished_at</sql>
+
+    <select id="listE2ERuns" resultType="com.naura.rfq.model.entity.EvalE2ERun">
+        select <include refid="e2eRunColumns"/> from eval_e2e_run order by started_at desc limit #{limit}
+    </select>
+
+    <select id="findE2ERun" resultType="com.naura.rfq.model.entity.EvalE2ERun">
+        select <include refid="e2eRunColumns"/> from eval_e2e_run where id = #{id}
+    </select>
+
+    <insert id="insertE2ERun">
+        insert into eval_e2e_run (id, name, dataset_id, bu_id, order_json, thresholds_json, status,
+                                  case_count, created_by, started_at)
+        values (#{id}, #{name}, #{datasetId}, #{buId}, #{orderJson}, #{thresholdsJson}, #{status},
+                #{caseCount}, #{createdBy}, #{startedAt})
+    </insert>
+
+    <update id="updateE2ERun">
+        update eval_e2e_run set status = #{status}, extracted_count = #{extractedCount},
+            extract_hit_count = #{extractHitCount}, conclusion_hit_count = #{conclusionHitCount},
+            comparable_count = #{comparableCount}, pass_count = #{passCount},
+            extract_recall = #{extractRecall}, conclusion_accuracy = #{conclusionAccuracy},
+            e2e_pass_rate = #{e2ePassRate}, message = #{message}, finished_at = #{finishedAt}
+        where id = #{id}
+    </update>
+
+    <select id="listE2EResults" resultType="com.naura.rfq.model.entity.EvalE2EResult">
+        select id, run_id, case_id, sort_order, clause, expected_answer, extracted_text, extract_similarity,
+               extract_hit, matched_library, matched_conclusion, draft, conclusion_hit, e2e_pass, detail_json
+        from eval_e2e_result where run_id = #{runId} order by sort_order
+    </select>
+
+    <insert id="insertE2EResult">
+        insert into eval_e2e_result (id, run_id, case_id, sort_order, clause, expected_answer, extracted_text,
+                                     extract_similarity, extract_hit, matched_library, matched_conclusion, draft,
+                                     conclusion_hit, e2e_pass, detail_json)
+        values (#{id}, #{runId}, #{caseId}, #{sortOrder}, #{clause}, #{expectedAnswer}, #{extractedText},
+                #{extractSimilarity}, #{extractHit}, #{matchedLibrary}, #{matchedConclusion}, #{draft},
+                #{conclusionHit}, #{e2ePass}, #{detailJson})
     </insert>
 </mapper>

@@ -14,9 +14,12 @@ public class EvalRun {
     public static final String RUNNING = "running";
     public static final String COMPLETED = "completed";
     public static final String FAILED = "failed";
+    public static final String TYPE_PARSE = "parse";
+    public static final String TYPE_ANSWER = "answer";
 
     private String id;
     private String datasetId;
+    private String runType = TYPE_PARSE;
     private String name;
     private String prompt;
     private String model;

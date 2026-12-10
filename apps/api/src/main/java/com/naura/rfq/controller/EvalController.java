@@ -36,14 +36,31 @@ public class EvalController {
     private com.naura.rfq.service.EvalRecallService recallService;
     @Autowired
     private com.naura.rfq.service.EvalExportService exportService;
+    @Autowired
+    private com.naura.rfq.service.EvalE2EService e2eService;
 
     @PostMapping("/datasets")
     public ApiResponse<EvalService.DatasetView> create(@RequestParam String name,
             @RequestParam String buId, @RequestParam(required = false) String projectId,
-            @RequestPart MultipartFile document, @RequestPart MultipartFile excel) {
+            @RequestPart MultipartFile document,
+            @RequestPart(required = false) List<MultipartFile> excels,
+            @RequestPart(required = false) MultipartFile excel,
+            @RequestParam(required = false) List<String> kinds) {
         try {
+            List<MultipartFile> sheets = new java.util.ArrayList<>();
+            List<String> declared = new java.util.ArrayList<>();
+            if (excels != null) {
+                for (int i = 0; i < excels.size(); i++) {
+                    sheets.add(excels.get(i));
+                    declared.add(kinds != null && kinds.size() > i ? kinds.get(i) : null);
+                }
+            }
+            if (excel != null) {
+                sheets.add(excel);
+                declared.add(null);
+            }
             return ApiResponse.success(service.createDataset(CurrentUserHolder.require(), name, buId,
-                    projectId, document, excel));
+                    projectId, document, declared, sheets));
         } catch (Exception exception) {
             log.error("Request failed in eval createDataset", exception);
             throw exception;
@@ -106,8 +123,8 @@ public class EvalController {
 
     /** 下载标准答案标注模板（xlsx）：「条款原文 / 应答结论 / 备注」三列 + 示例 + 结论取值说明。 */
     @GetMapping("/template")
-    public ResponseEntity<byte[]> template() {
-        var template = service.templateWorkbook(CurrentUserHolder.require());
+    public ResponseEntity<byte[]> template(@RequestParam(required = false) String kind) {
+        var template = service.templateWorkbook(CurrentUserHolder.require(), kind);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
                 .cacheControl(CacheControl.noStore())
@@ -140,9 +157,10 @@ public class EvalController {
 
     @GetMapping("/runs")
     public ApiResponse<List<EvalRun>> runs(@RequestParam String datasetId,
+            @RequestParam(required = false) String runType,
             @RequestParam(defaultValue = "20") int limit) {
         try {
-            return ApiResponse.success(service.listRuns(CurrentUserHolder.require(), datasetId, limit));
+            return ApiResponse.success(service.listRuns(CurrentUserHolder.require(), datasetId, runType, limit));
         } catch (Exception exception) {
             log.error("Request failed in eval runs", exception);
             throw exception;
@@ -233,6 +251,40 @@ public class EvalController {
             return ApiResponse.success(exportService.getRun(CurrentUserHolder.require(), id));
         } catch (Exception exception) {
             log.error("Request failed in eval exportRun", exception);
+            throw exception;
+        }
+    }
+
+    // ---------- 端到端评测 ----------
+
+    @PostMapping("/e2e-runs")
+    public ApiResponse<com.naura.rfq.model.entity.EvalE2ERun> startE2E(
+            @RequestBody com.naura.rfq.service.EvalE2EService.E2ERequest request) {
+        try {
+            return ApiResponse.success(e2eService.runE2E(CurrentUserHolder.require(), request));
+        } catch (Exception exception) {
+            log.error("Request failed in eval startE2E", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/e2e-runs")
+    public ApiResponse<java.util.List<com.naura.rfq.model.entity.EvalE2ERun>> e2eRuns(
+            @RequestParam(defaultValue = "20") int limit) {
+        try {
+            return ApiResponse.success(e2eService.listRuns(CurrentUserHolder.require(), limit));
+        } catch (Exception exception) {
+            log.error("Request failed in eval e2eRuns", exception);
+            throw exception;
+        }
+    }
+
+    @GetMapping("/e2e-runs/{id}")
+    public ApiResponse<com.naura.rfq.service.EvalE2EService.E2EView> e2eRun(@PathVariable String id) {
+        try {
+            return ApiResponse.success(e2eService.getRun(CurrentUserHolder.require(), id));
+        } catch (Exception exception) {
+            log.error("Request failed in eval e2eRun", exception);
             throw exception;
         }
     }
