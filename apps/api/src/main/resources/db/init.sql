@@ -624,6 +624,7 @@ create table if not exists eval_run (
     status            varchar(24)  not null default 'running',
     extract_recall    double,
     extract_precision double,
+    locate_rate       double,
     answer_accuracy   double,
     case_count        int          not null default 0,
     hit_count         int          not null default 0,
@@ -636,6 +637,9 @@ create table if not exists eval_run (
 create index idx_eval_run_dataset on eval_run (dataset_id, started_at desc);
 -- 运行类型：parse=解析抽取评测、answer=生成结论评测；老库补列（重复执行报错由 continue-on-error 跳过）。
 alter table eval_run add column run_type varchar(16) not null default 'parse';
+-- 原文定位率：老库补列（重复执行报错由 continue-on-error 跳过）。
+alter table eval_run add column locate_rate double;
+alter table eval_result add column locate_hit boolean;
 
 create table if not exists eval_result (
     id                 varchar(64) primary key,
@@ -648,6 +652,7 @@ create table if not exists eval_result (
     extracted_text     longtext,
     extract_similarity double,
     extract_hit        boolean     not null default false,
+    locate_hit         boolean,
     conclusion         varchar(64),
     actual_answer      longtext,
     answer_similarity  double,

@@ -141,7 +141,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     });
   }
   useEffect(() => { setDetailTab(detailSection(route?.page)); }, [route?.page]);
-  const [processTab,setProcessTab]=useState('差距与应答'),[showResponses,setShowResponses]=useState(true);
+  const [processTab,setProcessTab]=useState('差距与应答'),[showResponses,setShowResponses]=useState(false);
   useEffect(() => { if (!(detailTab === 'activity' && activeCommentId)) { detailSideRef.current?.scrollTo({ top: 0 }); } }, [detailTab]);
   const [rightTab, setRightTab] = useState(initialRow?.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(initialRow?.matchLevel) ? 'capability' : 'standard');
   const [candidateIndex, setCandidateIndex] = useState(0);

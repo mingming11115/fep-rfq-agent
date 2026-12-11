@@ -20,6 +20,8 @@ public class EvalResult {
     private String extractedText;
     private Double extractSimilarity;
     private Boolean extractHit = false;
+    /** 原文定位：该抽取条款的原文能否在原始文档 block 中找到出处。 */
+    private Boolean locateHit;
     private String conclusion;
     private String actualAnswer;
     private Double answerSimilarity;

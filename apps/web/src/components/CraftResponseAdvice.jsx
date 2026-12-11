@@ -57,7 +57,7 @@ export default function CraftResponseAdvice({rows,responsePreview,activeId,onSel
   if(!showResponses&&!nativeNotes.length) { return null; }
   return <><aside ref={panel} className={`craft-annotation-sidebar word-classic-document${showResponses?' craft-response-advice':''}`} aria-label={showResponses?'原文件旁的应答标注':'原文件旁的批注'}>
     {showResponses&&<>
-    <header className="craft-advice-scope"><strong>批注与应答 <span>批注 {nativeNotes.length} · {showAll?'全部':'当前'}应答 {notes.length}</span></strong><button type="button" className="wc-button" aria-pressed={showAll} onClick={()=>{setRevealTarget({kind:'response',key:activeId});setShowAll(!showAll);}}>{showAll?'仅看当前条款':'查看全部标注'}</button></header>
+    <header className="craft-advice-scope"><strong>批注 <span>批注 {nativeNotes.length} · {showAll?'全部':'当前'}应答 {notes.length}</span></strong><button type="button" className="wc-button" aria-pressed={showAll} onClick={()=>{setRevealTarget({kind:'response',key:activeId});setShowAll(!showAll);}}>{showAll?'仅看当前条款':'查看全部标注'}</button></header>
     <div className="craft-advice-filters"><ResponseAnnotationFilter value={conclusions} onChange={setConclusions} editorFrame={frame}/></div>
     </>}
     <div className="craft-advice-list">
