@@ -343,8 +343,12 @@ public class EvalService {
         boolean answerRun = EvalRun.TYPE_ANSWER.equals(run.getRunType());
         String extractPrompt = answerRun ? HybridRequirementExtractor.defaultEvalPrompt() : run.getPrompt();
         var extraction = extractor.extractForEval(blocks, extractPrompt, llm);
-        List<String> texts = extractedTexts(extraction.requirements());
-        List<EvalResult> results = scoreExtraction(cases, texts);
+        List<ExtractedRequirement> requirements = extraction.requirements();
+        List<String> texts = extractedTexts(requirements);
+        List<Boolean> located = locateExtracted(requirements, blocks);
+        long locatedCount = located.stream().filter(Boolean::booleanValue).count();
+        run.setLocateRate(located.isEmpty() ? 0 : round((double) locatedCount / located.size()));
+        List<EvalResult> results = scoreExtraction(cases, texts, located);
         List<String> issues = new ArrayList<>();
         if (answerRun) {
             Map<String, String> contextByCase = new HashMap<>();
@@ -379,10 +383,45 @@ public class EvalService {
     }
 
     /**
+     * 原文定位：把每个文档 block 的文本归一化，判断每条抽取条款的原文（originalText）
+     * 能否作为某个 block 归一化文本的子串找到出处。命中表示条款原文确实来自文档，
+     * 未命中意味着模型改写/编造了原文，计入定位率分母但不算定位成功。
+     */
+    private List<Boolean> locateExtracted(List<ExtractedRequirement> requirements, List<RawBlock> blocks) {
+        List<String> docTexts = new ArrayList<>();
+        for (RawBlock block : blocks) {
+            if (block.hasText()) {
+                docTexts.add(MatchTextScorer.canonical(block.text()));
+            }
+        }
+        List<Boolean> located = new ArrayList<>();
+        for (ExtractedRequirement requirement : requirements) {
+            located.add(locateOne(requirement.originalText(), docTexts));
+        }
+        return located;
+    }
+
+    private boolean locateOne(String originalText, List<String> docTexts) {
+        if (originalText == null || originalText.isBlank()) {
+            return false;
+        }
+        String needle = MatchTextScorer.canonical(originalText);
+        if (needle.isEmpty()) {
+            return false;
+        }
+        for (String doc : docTexts) {
+            if (doc.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 条款判定：每条标注取与全部抽取条款的最佳相似度，≥阈值视为命中（召回口径）；
      * 未被任何标注命中的抽取条款追加为「多抽」附加行（精确口径的分母来源）。
      */
-    private List<EvalResult> scoreExtraction(List<EvalCase> cases, List<String> texts) {
+    private List<EvalResult> scoreExtraction(List<EvalCase> cases, List<String> texts, List<Boolean> located) {
         List<EvalResult> results = new ArrayList<>();
         Set<Integer> matched = new HashSet<>();
         for (int i = 0; i < cases.size(); i++) {
@@ -400,20 +439,24 @@ public class EvalService {
             row.setExtractedText(bestIndex >= 0 ? texts.get(bestIndex) : null);
             row.setExtractSimilarity(round(best));
             row.setExtractHit(best >= CLAUSE_HIT_THRESHOLD);
+            row.setLocateHit(bestIndex >= 0 && located != null && bestIndex < located.size()
+                    ? located.get(bestIndex) : null);
             if (row.getExtractHit()) {
                 matched.add(bestIndex);
             }
             results.add(row);
         }
-        appendExtraRows(results, texts, matched);
+        appendExtraRows(results, texts, located, matched);
         return results;
     }
 
-    private void appendExtraRows(List<EvalResult> results, List<String> texts, Set<Integer> matched) {
+    private void appendExtraRows(List<EvalResult> results, List<String> texts, List<Boolean> located,
+            Set<Integer> matched) {
         int extra = 0;
         for (int t = 0; t < texts.size() && extra < MAX_EXTRA_ROWS; t++) {
             if (!matched.contains(t)) {
-                appendExtraRow(results, texts.get(t), extra);
+                appendExtraRow(results, texts.get(t), extra,
+                        located != null && t < located.size() ? located.get(t) : null);
                 extra++;
             }
         }
@@ -509,13 +552,14 @@ public class EvalService {
         return row;
     }
 
-    private void appendExtraRow(List<EvalResult> results, String text, int offset) {
+    private void appendExtraRow(List<EvalResult> results, String text, int offset, Boolean locateHit) {
         EvalResult row = new EvalResult();
         row.setId(Ids.next("EVALRES"));
         row.setSortOrder(EXTRA_ROW_BASE + offset);
         row.setExtractedText(text);
         row.setExtractSimilarity(0.0);
         row.setExtractHit(false);
+        row.setLocateHit(locateHit);
         row.setAnswerHit(false);
         results.add(row);
     }

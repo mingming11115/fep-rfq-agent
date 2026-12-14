@@ -54,7 +54,7 @@
     <delete id="deleteCases">delete from eval_case where dataset_id = #{datasetId}</delete>
 
     <sql id="runColumns">id, dataset_id, run_type, name, prompt, model, endpoint, thresholds_json, order_json, status,
-        extract_recall, extract_precision, answer_accuracy, case_count, hit_count,
+        extract_recall, extract_precision, locate_rate, answer_accuracy, case_count, hit_count,
         answer_hit_count, message, created_by, started_at, finished_at</sql>
 
     <select id="listRuns" resultType="com.naura.rfq.model.entity.EvalRun">
@@ -77,7 +77,7 @@
 
     <update id="updateRun">
         update eval_run set status = #{status}, extract_recall = #{extractRecall},
-            extract_precision = #{extractPrecision}, answer_accuracy = #{answerAccuracy},
+            extract_precision = #{extractPrecision}, locate_rate = #{locateRate}, answer_accuracy = #{answerAccuracy},
             hit_count = #{hitCount}, answer_hit_count = #{answerHitCount}, message = #{message},
             finished_at = #{finishedAt}
         where id = #{id}
@@ -85,17 +85,17 @@
 
     <select id="listResults" resultType="com.naura.rfq.model.entity.EvalResult">
         select id, run_id, case_id, sort_order, clause, location, expected_answer, extracted_text,
-               extract_similarity, extract_hit, conclusion, actual_answer, answer_similarity,
+               extract_similarity, extract_hit, locate_hit, conclusion, actual_answer, answer_similarity,
                answer_hit, detail_json
         from eval_result where run_id = #{runId} order by sort_order
     </select>
 
     <insert id="insertResult">
         insert into eval_result (id, run_id, case_id, sort_order, clause, location, expected_answer,
-                                 extracted_text, extract_similarity, extract_hit, conclusion, actual_answer,
+                                 extracted_text, extract_similarity, extract_hit, locate_hit, conclusion, actual_answer,
                                  answer_similarity, answer_hit, detail_json)
         values (#{id}, #{runId}, #{caseId}, #{sortOrder}, #{clause}, #{location}, #{expectedAnswer},
-                #{extractedText}, #{extractSimilarity}, #{extractHit}, #{conclusion}, #{actualAnswer},
+                #{extractedText}, #{extractSimilarity}, #{extractHit}, #{locateHit}, #{conclusion}, #{actualAnswer},
                 #{answerSimilarity}, #{answerHit}, #{detailJson})
     </insert>
 

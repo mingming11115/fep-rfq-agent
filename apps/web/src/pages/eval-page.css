@@ -39,11 +39,13 @@
 .eval-bar-track { width: 18px; height: 100%; display: flex; align-items: flex-end; }
 .eval-bar-fill { width: 100%; background: #185fa5; border-radius: 3px 3px 0 0; }
 .eval-bar-fill.alt { background: #b5d4f4; }
+.eval-bar-fill.alt2 { background: #e8a33d; }
 .eval-bars-name { font-size: 12px; font-weight: 500; }
 .eval-bars-sub { font-size: 11px; color: #999; }
 .eval-bars-legend { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #666; border-left: 0.5px solid #d9d9d9; padding-left: 12px; }
 .eval-bars-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; background: #185fa5; }
 .eval-bars-legend span.alt::before { background: #b5d4f4; }
+.eval-bars-legend span.alt2::before { background: #e8a33d; }
 .eval-failed { color: #a32d2d; }
 .eval-row-actions { display: inline-flex; gap: 10px; }
 .eval-io { display: flex; flex-direction: column; gap: 14px; }

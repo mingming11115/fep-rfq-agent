@@ -29,6 +29,8 @@ public class EvalRun {
     private String status = RUNNING;
     private Double extractRecall;
     private Double extractPrecision;
+    /** 原文定位率：抽取条款的原文能在原始文档中找到出处的比例。 */
+    private Double locateRate;
     private Double answerAccuracy;
     private Integer caseCount = 0;
     private Integer hitCount = 0;

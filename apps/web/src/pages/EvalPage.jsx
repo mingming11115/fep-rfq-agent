@@ -17,7 +17,8 @@ const parseJson = (text, fallback) => { try { return text ? JSON.parse(text) : f
 
 const rowKind = row => row.caseId == null ? {label: '多抽', cls: 'warn'}
   : row.extractHit ? {label: '命中', cls: 'ok'} : {label: '漏抽', cls: 'bad'};
-const METRIC_BARS = [['extractRecall', '召回率'], ['extractPrecision', '精确率'], ['answerAccuracy', '应答一致']];
+const METRIC_BARS = [['extractRecall', '召回率'], ['extractPrecision', '精确率'], ['locateRate', '原文定位'], ['answerAccuracy', '应答一致']];
+const barTone = key => key === 'extractPrecision' ? ' alt' : key === 'locateRate' ? ' alt2' : '';
 
 // 每个评测环节一行：环节 / 输入 / 标注集（这个环节要用的标注 Excel）
 const EVAL_STAGES = [
@@ -52,6 +53,9 @@ function parseColumns() {
       render: (text, row) => row.caseId == null ? <span className="eval-muted">—（模型多抽）</span> : trim(text, 50)},
     {title: '抽取结果', dataIndex: 'extractedText', key: 'extractedText', ellipsis: true, render: text => trim(text, 50)},
     {title: '抽取相似度', dataIndex: 'extractSimilarity', key: 'extractSimilarity', width: 90, render: sim},
+    {title: '原文定位', dataIndex: 'locateHit', key: 'locateHit', width: 84,
+      render: (value, row) => row.caseId == null || value == null ? <span className="eval-muted">—</span>
+        : <span className={`eval-tag ${value ? 'ok' : 'bad'}`}>{value ? '已定位' : '未定位'}</span>},
   ];
 }
 
@@ -87,7 +91,7 @@ function RunBars({runs, onSelect}) {
           onClick={() => onSelect?.(run.id)} title="点击查看该次运行明细">
         <div className="eval-bars-columns">
           {METRIC_BARS.map(([key]) => <div key={key} className="eval-bar-track">
-            <div className={`eval-bar-fill${key === 'extractPrecision' ? ' alt' : ''}`}
+            <div className={`eval-bar-fill${barTone(key)}`}
                  style={{height: `${Math.round((run[key] || 0) * 100)}%`}}/>
           </div>)}
         </div>
@@ -95,7 +99,7 @@ function RunBars({runs, onSelect}) {
         <span className="eval-bars-sub">{run.model || ''}</span>
       </button>)}
       <div className="eval-bars-legend">{METRIC_BARS.map(([key, label]) =>
-        <span key={key} className={key === 'extractPrecision' ? 'alt' : ''}>{label}</span>)}</div>
+        <span key={key} className={barTone(key).trim()}>{label}</span>)}</div>
     </div>
   </div>;
 }
@@ -182,13 +186,13 @@ function EvalRunBar({mode, datasets, selectedIds, setSelectedIds, config, setCon
     <div className="eval-prompt-head">
       <span>{answerMode
         ? '应答 prompt（决定应答一致率）：让模型输出 conclusion，取值 满足 / 有条件满足 / 不满足 / 不适用 / 待确认'
-        : '抽取 prompt（决定召回率 / 精确率）'}</span>
+        : '抽取 prompt（决定召回率 / 精确率 / 原文定位率）'}</span>
       <UiButton className="btn text-link" onClick={() => onConfigReset(promptField)}>恢复默认</UiButton></div>
     <UiTextArea rows={answerMode ? 4 : 5} value={config[promptField]}
       onChange={e => setConfig({...config, [promptField]: e.target.value})}/>
     <p className="eval-muted">{answerMode
       ? '应答为模型直出结论，不依赖知识库；结论与标准答案直接比对算一致率。抽取阶段使用默认 prompt，仅用于定位命中条款作为应答输入。'
-      : '把原始 RFQ 文档交给模型按此 prompt 抽条款，与 Excel 标注的「条款原文」逐条比对，算召回率与精确率。'}</p>
+      : '把原始 RFQ 文档交给模型按此 prompt 抽条款，与 Excel 标注的「条款原文」逐条比对，算召回率与精确率；原文定位率另行检查每条抽取条款的原文能否回到文档中。'}</p>
     <p className="eval-muted">每次运行独立保存 prompt/模型快照，不影响生产链路。</p>
   </div>;
   return <div className="panel panel-body eval-run-bar">
@@ -598,6 +602,7 @@ export default function EvalPage({route, toast, permissionContext}) {
     {parseRun && <div className="eval-metrics">
       <MetricCard label="条款召回率" value={pct(parseRun.extractRecall)} hint={`${parseRun.hitCount} / ${parseRun.caseCount} 条命中`} tone="ok"/>
       <MetricCard label="抽取精确率" value={pct(parseRun.extractPrecision)} hint="命中 / 抽出总数"/>
+      <MetricCard label="原文定位率" value={pct(parseRun.locateRate)} hint="原文能在文档中找到出处的条款 / 抽出总数" tone="ok"/>
       <MetricCard label="运行状态" value={parseRun.status === 'completed' ? '完成' : parseRun.status} hint={stamp(parseRun.startedAt)}/>
       <MetricCard label="参与标注" value={parseRun.caseCount} hint="标准答案条款数"/>
     </div>}
@@ -608,7 +613,7 @@ export default function EvalPage({route, toast, permissionContext}) {
     </div>}
     {parseRun?.status === 'failed' && <div className="panel panel-body eval-failed">运行失败：{parseRun.message}</div>}
     {!parseRuns.length && <div className="panel panel-body eval-empty"><Empty description="还没有解析评测结果"/>
-      <p className="eval-muted">把原始 RFQ 文档交给模型按抽取 prompt 抽条款，与 Excel 标注的「条款原文」逐条比对，算条款召回率与抽取精确率。本环节只评解析，不生成结论。</p>
+      <p className="eval-muted">把原始 RFQ 文档交给模型按抽取 prompt 抽条款，与 Excel 标注的「条款原文」逐条比对，算条款召回率与抽取精确率；另检查每条抽取条款的原文能否在原始文档中找到出处，算原文定位率（防编造）。本环节只评解析，不生成结论。</p>
       <div className="eval-empty-steps">
         <span><b>1</b> 在「评测集管理」上传：原始文档 + 标准答案 Excel</span>
         <span><b>2</b> 这里选评测集，展开「运行配置」按需改模型或抽取 prompt</span>
