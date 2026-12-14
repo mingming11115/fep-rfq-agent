@@ -7,3 +7,8 @@
 .history-original-viewport{position:relative;flex:1;min-height:240px;overflow:hidden}
 .history-original-viewport iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .history-original-progress{height:48px}
+.history-original-mode{display:flex;gap:8px;flex-wrap:wrap}
+.rfq-ant-drawer .history-original-preview{height:calc(100dvh - 150px)}
+.match-candidate-differences{display:inline-flex;gap:4px;margin-left:8px;vertical-align:middle}
+.match-candidate-differences .ant-tag{margin-inline-end:0}
+.match-candidate-expand{height:auto;padding-inline:0;white-space:normal;text-align:left}

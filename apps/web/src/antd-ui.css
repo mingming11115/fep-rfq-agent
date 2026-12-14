@@ -93,6 +93,7 @@
 /* Only business layout lives here. Component colors, control dimensions,
    table borders and state treatments come from antd's theme. */
 .rfq-content-heading,.rfq-project-heading{min-width:0;margin-bottom:24px;flex:none}
+.project-detail-workspace>.rfq-project-heading{margin-bottom:12px}
 .workspace-page>.rfq-content-heading{margin-bottom:0}
 .rfq-pro-shell :is(.rfq-content-heading,.rfq-project-heading) .ant-page-header{padding:0;background:transparent}
 .rfq-pro-shell :is(.rfq-content-heading,.rfq-project-heading) .ant-page-header-content{padding-top:8px;color:rgba(0,0,0,.65);font-size:14px}

@@ -51,6 +51,9 @@ public interface RequirementMapper {
     /** 乐观锁：where 带 version 条件并自增，返回 0 表示已被他人改动。 */
     int updateWithVersion(Requirement requirement);
 
+    /** 合并条款时同步更新原文与多锚点列表，仍受 version 乐观锁保护。 */
+    int updateMergedWithVersion(Requirement requirement);
+
     int assignConfirmation(Requirement requirement);
 
 }
