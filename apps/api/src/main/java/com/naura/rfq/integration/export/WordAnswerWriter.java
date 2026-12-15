@@ -326,9 +326,37 @@ public final class WordAnswerWriter {
         XWPFParagraph paragraph = target.row() == null ? target.paragraph()
                 : AnnotatedOriginal.redirectToReplyColumn(target.paragraph());
         String answer = note.text() == null ? "" : note.text();
-        if (answer.isEmpty() || paragraph.getText().contains(answer)) { return; }
+        if (answer.isEmpty() || answerPresent(paragraph, answer, note.conclusion())) { return; }
         if (!paragraph.getText().isBlank()) { paragraph.createRun().addBreak(); }
         paragraph.createRun().setText(answer);
+    }
+
+    /**
+     * 同段内或回车拆出的紧邻下一段已是同一应答时，不再重复追加应答行。
+     * 回车后原应答行会成为独立段落，仅检查当前段落会误判为尚未应答。
+     */
+    private static boolean answerPresent(XWPFParagraph paragraph, String answer, String conclusion) {
+        String text = paragraph.getText();
+        if (text.contains(answer)) { return true; }
+        String conclusionText = conclusion == null ? "" : normalize(conclusion);
+        if (!conclusionText.isEmpty()) {
+            String[] lines = text.split("\\R");
+            for (int line = 1; line < lines.length; line++) {
+                if (normalize(lines[line]).equals(conclusionText)) { return true; }
+            }
+        }
+        var paragraphs = paragraph.getBody().getParagraphs();
+        int index = -1;
+        for (int position = 0; position < paragraphs.size(); position++) {
+            if (paragraphs.get(position).getCTP() == paragraph.getCTP()) { index = position; break; }
+        }
+        if (index < 0) { return false; }
+        for (int next = index + 1; next < paragraphs.size(); next++) {
+            String nextText = paragraphs.get(next).getText().strip();
+            if (nextText.isEmpty()) { continue; }
+            return nextText.equals(answer) || (!conclusionText.isEmpty() && normalize(nextText).equals(conclusionText));
+        }
+        return false;
     }
 
     private static void writeBodyParagraph(XWPFParagraph paragraph, Note note) {
@@ -347,9 +375,80 @@ public final class WordAnswerWriter {
         }
         String answer = note.conclusion() == null ? note.text()
                 : "[应答：" + note.conclusion() + (note.remark() == null || note.remark().isBlank() ? "" : "：" + note.remark()) + "]";
-        if (paragraph.getText().contains(answer)) { return; }
+        clearExistingBodyAnswer(paragraph);
         paragraph.createRun().addBreak();
         paragraph.createRun().setText(answer);
+    }
+
+    /**
+     * 正文条款应答改为"清空再重写"：先把该条款下已有的应答行清掉（保留原文），
+     * 再写入当前结论。这样结论或备注变化时能就地改掉旧行，也不会重复追加。
+     * 覆盖同段软换行尾行、回车拆出的紧邻独立段落，以及用户手打的纯结论行。
+     */
+    private static void clearExistingBodyAnswer(XWPFParagraph paragraph) {
+        clearTrailingAnswerRuns(paragraph);
+        clearNextAnswerParagraph(paragraph);
+    }
+
+    /** 删除段落末尾"软换行 + 应答行"对应的 run，保留前面的条款原文。 */
+    private static void clearTrailingAnswerRuns(XWPFParagraph paragraph) {
+        var runs = paragraph.getRuns();
+        int lastText = -1;
+        for (int index = runs.size() - 1; index >= 0; index--) {
+            String value = runs.get(index).text();
+            if (value != null && !value.isBlank()) { lastText = index; break; }
+        }
+        if (lastText < 0 || !isAnswerLine(runs.get(lastText).text())) { return; }
+        int breakRun = -1;
+        for (int index = lastText - 1; index >= 0; index--) {
+            if (runs.get(index).getCTR().sizeOfBrArray() > 0) { breakRun = index; break; }
+            String value = runs.get(index).text();
+            if (value != null && !value.isBlank()) { return; }
+        }
+        if (breakRun < 0) { return; }
+        for (int index = runs.size() - 1; index >= breakRun; index--) { paragraph.removeRun(index); }
+    }
+
+    /** 紧邻的独立段落若整行是应答，删除该段落，避免回车拆段后残留旧应答。 */
+    private static void clearNextAnswerParagraph(XWPFParagraph paragraph) {
+        var paragraphs = paragraph.getBody().getParagraphs();
+        int index = -1;
+        for (int position = 0; position < paragraphs.size(); position++) {
+            if (paragraphs.get(position).getCTP() == paragraph.getCTP()) { index = position; break; }
+        }
+        if (index < 0 || index + 1 >= paragraphs.size()) { return; }
+        XWPFParagraph next = paragraphs.get(index + 1);
+        if (!isAnswerLine(next.getText())) { return; }
+        var body = paragraph.getBody();
+        if (body instanceof XWPFDocument document) {
+            var elements = document.getBodyElements();
+            for (int position = 0; position < elements.size(); position++) {
+                if (elements.get(position) instanceof XWPFParagraph item && item.getCTP() == next.getCTP()) {
+                    document.removeBodyElement(position);
+                    return;
+                }
+            }
+        } else if (body instanceof XWPFTableCell cell) {
+            var cellParagraphs = cell.getParagraphs();
+            for (int position = 0; position < cellParagraphs.size(); position++) {
+                if (cellParagraphs.get(position).getCTP() == next.getCTP()) {
+                    cell.removeParagraph(position);
+                    return;
+                }
+            }
+        }
+    }
+
+    /** 整行是否为应答：系统标记 [应答：...]，或纯结论词（含用户手打）。 */
+    private static boolean isAnswerLine(String value) {
+        String text = value == null ? "" : value.strip();
+        if (text.startsWith("[应答：") && text.endsWith("]")) { return true; }
+        return COMPLY.matcher(text).matches()
+                || NOT_COMPLY.matcher(text).matches()
+                || NOT_APPLICABLE.matcher(text).matches()
+                || PARTIAL.matcher(text).matches()
+                || "partial comply".equalsIgnoreCase(text)
+                || "有条件 comply".equalsIgnoreCase(text);
     }
 
     private static Columns columns(XWPFTable table, int width) {
