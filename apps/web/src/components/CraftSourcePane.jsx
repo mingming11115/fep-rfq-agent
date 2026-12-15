@@ -414,7 +414,7 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
         {selectionBubblePos&&<div className="rfq-word-selection-bubble" role="toolbar" aria-label="文档划选快捷操作" style={{left:selectionBubblePos.left+'px',top:selectionBubblePos.top+'px'}} onMouseDown={event=>event.preventDefault()}>
           {selectionMatchedRows.length>=2&&onSelectionBatchAction?<>
             <span className="rfq-word-selection-count">已框中 {selectionMatchedRows.length} 条</span>
-            <Button size="small" type="primary" onClick={()=>onSelectionBatchAction('confirm',selectionMatchedRows)}>批量放行</Button>
+            <Button size="small" type="primary" onClick={()=>onSelectionBatchAction('confirm',selectionMatchedRows)}>批量确认</Button>
             {canManage&&<Button size="small" onClick={()=>onSelectionBatchAction('exclude',selectionMatchedRows)}>无需应答</Button>}
           </>:<>
             {onDirectAddSelection&&<Button size="small" type="primary" loading={readingSelection} icon={<Plus size={12}/>} onClick={()=>void directAddSelection()}>直接设为条款</Button>}
