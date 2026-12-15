@@ -15,7 +15,8 @@ export function createOriginalComments({frame, onStatus, onDirty, namespace='wor
   const highlights=root.querySelector('[data-native-highlights]'), backgrounds=root.querySelector('[data-native-margins]');
   const floating=root.querySelector('[data-floating]');
   for(const owner of [root,tools])for(const placeholder of owner.querySelectorAll('[data-icon]'))placeholder.outerHTML=icons[placeholder.dataset.icon]||'';
-  tools.querySelector('[data-format]').hidden=!supportsFormatting;
+  const formatButton=tools.querySelector('[data-format]');if(formatButton) { formatButton.hidden=!supportsFormatting; }
+  const toolbarNewButton=tools.querySelector('[data-new]');
   let snapshot=null, active=null, editing=null, menu=null, replyTarget=null, reply='', focusTarget=null;
   let requestId=0, frameId=0, visible=!root.hidden, composing=false,reveal=null;
   const pending=new Map(), localEdits=new Map();let applied=0;
@@ -69,9 +70,9 @@ export function createOriginalComments({frame, onStatus, onDirty, namespace='wor
     if(created){active=created.id;if(!summaryOnly){editing=created.id;focusTarget=created.id;}}
     if(nativeEdit){active=nativeEdit.id;if(!summaryOnly){editing=nativeEdit.id;focusTarget=nativeEdit.id;}}
     tools.querySelector('[data-count]').textContent=payload.notes.length+' 条批注';
-    tools.querySelector('[data-format]').setAttribute('aria-pressed',String(payload.formatting));
+    formatButton?.setAttribute('aria-pressed',String(payload.formatting));
     tools.querySelectorAll('button').forEach(button=>button.disabled=false);
-    tools.querySelector('[data-new]').disabled=!payload.editable;
+    if(toolbarNewButton) toolbarNewButton.disabled=!payload.editable;
     root.classList.toggle('wc-hide-format',!supportsFormatting||!payload.formatting);
     if(!composing&&(changed||created||nativeEdit||previousContent!==content(payload)||previousActive!==active||previous?.author!==payload.author||previous?.editable!==payload.editable||previous?.formatting!==payload.formatting)) { renderNotes(changed); }
     schedule();

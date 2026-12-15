@@ -50,7 +50,7 @@ public class ParseHttpClient {
         return send(settings, request, call, logPayload ? requestBytes : null);
     }
 
-    JsonNode modelContent(JsonNode response) throws JsonProcessingException {
+    public JsonNode modelContent(JsonNode response) throws JsonProcessingException {
         String content = response.path("choices").path(0).path("message").path("content").asText("").trim();
         if (content.startsWith("```")) {
             content = content.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "");

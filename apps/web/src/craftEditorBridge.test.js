@@ -14,6 +14,8 @@ for(const engine of ['wordcraft','pdfcraft'])test(`${engine} bootstrap reports m
   const failed=script.replace(`import('./${engine}-classic.js')`,"Promise.reject(new Error('WASM download failed'))")
     .replace(`import init from './${engine}-classic.js';`,"const init=()=>Promise.reject(new Error('WASM download failed'));");
   const run=new Function('window','document',`return (async()=>{${failed}})()`);
+  // The page keeps the WebGL drawing buffer for the host's freeze frame; Node has no canvas class.
+  globalThis.HTMLCanvasElement??=class HTMLCanvasElement{getContext(){return null;}};
   await run(win,{getElementById:()=>loading});
   assert.equal(messages[0]?.[0].type,engine+':failed');
   assert.match(messages[0][0].error,/WASM download failed/);

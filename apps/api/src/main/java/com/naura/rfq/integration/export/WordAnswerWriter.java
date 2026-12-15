@@ -3,11 +3,17 @@ package com.naura.rfq.integration.export;
 import com.naura.rfq.integration.export.AnnotatedOriginal.Note;
 import com.naura.rfq.integration.parse.WordRichTextExtractor;
 import com.naura.rfq.integration.parse.WordSourceBody;
+import com.naura.rfq.integration.parse.WordTableGrid;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
@@ -21,7 +27,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
 /** Two-phase, idempotent routing of approved answers into the original Word controls and columns. */
-final class WordAnswerWriter {
+public final class WordAnswerWriter {
     private static final Pattern COMPLY = Pattern.compile("(?i)^(?:comply|compliant|yes|满足|完全满足)$");
     private static final Pattern NOT_COMPLY = Pattern.compile("(?i)^(?:not[ -]?comply|non[ -]?compliant|no|不满足|偏离)$");
     private static final Pattern PARTIAL = Pattern.compile("(?i)partial|conditional|deviation|with comment|有条件|部分");
@@ -31,34 +37,289 @@ final class WordAnswerWriter {
 
     private WordAnswerWriter() {}
 
-    static void write(XWPFDocument document, List<Note> notes) {
-        // Phase A: resolve all source references before any XML mutation can shift quotes.
-        var targets = notes.stream().map(note -> target(document, note)).toList();
-        // Phase B: route and write using stable row/cell references.
-        for (int index = 0; index < targets.size(); index++) {
-            var target = targets.get(index);
-            relax(target.row());
-            Note note = notes.get(index);
-            if (note.conclusion() == null || note.conclusion().isBlank()) {
-                appendLegacyAnswer(target, note);
-            } else if (target.row() != null) {
-                writeTableRow(target, note);
-            } else {
-                writeBodyParagraph(target.paragraph(), note);
+    public record ExportReport(int total, int filledControl, int filledText, int fallbackComments,
+                               List<TableExportPlan> plans) {}
+
+    private enum WriteKind { CONTROL, TEXT, FALLBACK }
+    private record WriteResult(WriteKind kind) {}
+
+    public static ExportReport write(XWPFDocument document, List<Note> notes) {
+        return write(document, notes, Map.of());
+    }
+
+    /**
+     * Phase A 先全量定位（嵌套子表向上回溯），Phase B 再按 TableExportPlan 确定性写入；
+     * 计划不可用时单行降级为 Word 批注，绝不污染原件正文。
+     */
+    public static ExportReport write(XWPFDocument document, List<Note> notes,
+                                     Map<Integer, TableExportPlan> plans) {
+        return writeInternal(document, notes, plans, false);
+    }
+
+    /** 左侧预览实时同步专用：逐条尝试锚点或原文片段定位，单条失配跳过而不中断整体同步。 */
+    public static ExportReport writeBestEffort(XWPFDocument document, List<Note> notes,
+                                               Map<Integer, TableExportPlan> plans) {
+        return writeInternal(document, notes, plans, true);
+    }
+
+    private static ExportReport writeInternal(XWPFDocument document, List<Note> notes,
+                                              Map<Integer, TableExportPlan> plans, boolean bestEffort) {
+        var targets = new ArrayList<Target>(notes.size());
+        var activeNotes = new ArrayList<Note>(notes.size());
+        for (Note note : notes) {
+            Target resolved = bestEffort ? resolveBestEffort(document, note) : target(document, note);
+            if (resolved != null) {
+                targets.add(resolved);
+                activeNotes.add(note);
             }
         }
+        int filledControl = 0, filledText = 0, fallbackComments = 0;
+        var grids = new HashMap<Integer, WordTableGrid>();
+        var usedPlans = new LinkedHashMap<Integer, TableExportPlan>();
+        for (int index = 0; index < targets.size(); index++) {
+            Target target = targets.get(index);
+            Note note = activeNotes.get(index);
+            relax(target.row());
+            if (note.conclusion() == null || note.conclusion().isBlank()) {
+                appendLegacyAnswer(target, note);
+                continue;
+            }
+            if (target.row() == null) {
+                writeBodyParagraph(target.paragraph(), note);
+                filledText++;
+                continue;
+            }
+            XWPFTable table = target.row().getTable();
+            int tableIndex = tableIndex(document, table);
+            TableExportPlan plan = plans == null ? null : plans.get(tableIndex);
+            if (plan == null) { plan = WordExportPlanner.fallbackFor(tableIndex, table); }
+            usedPlans.putIfAbsent(tableIndex, plan);
+            if (tableIndex < 0 || !plan.usableForDirectWrite()) {
+                AnnotatedOriginal.appendWordComment(document, target.paragraph(), note);
+                fallbackComments++;
+                continue;
+            }
+            int rowIndex = table.getRows().indexOf(target.row());
+            WordTableGrid grid = grids.computeIfAbsent(tableIndex, ignored -> WordTableGrid.from(table));
+            WriteResult result = writePlanned(target, note, plan, grid, rowIndex);
+            switch (result.kind()) {
+                case CONTROL -> filledControl++;
+                case TEXT -> filledText++;
+                case FALLBACK -> {
+                    AnnotatedOriginal.appendWordComment(document, target.paragraph(), note);
+                    fallbackComments++;
+                }
+            }
+        }
+        return new ExportReport(activeNotes.size(), filledControl, filledText, fallbackComments,
+                List.copyOf(usedPlans.values()));
+    }
+
+    private static Target resolveBestEffort(XWPFDocument document, Note note) {
+        if (note.anchor() != null && !note.anchor().isBlank()) {
+            try { return target(document, note); }
+            catch (RuntimeException ignored) { /* 锚点文本失配时尝试直接按结构路径或原文片段定位 */ }
+            Target structural = resolveByStructuralAnchor(document, note.anchor());
+            if (structural != null) { return structural; }
+        }
+        String needle = bestNeedle(note.quote());
+        if (needle.isEmpty()) { return null; }
+        XWPFTableRow matchedRow = null;
+        int rowMatches = 0;
+        for (XWPFTable table : document.getTables()) {
+            for (XWPFTableRow row : table.getRows()) {
+                String rowText = normalizeForMatch(WordSourceBody.cells(row).stream()
+                        .map(XWPFTableCell::getText).collect(java.util.stream.Collectors.joining(" ")));
+                if (rowText.contains(needle)) {
+                    matchedRow = row;
+                    rowMatches++;
+                }
+            }
+        }
+        if (rowMatches == 1 && matchedRow != null) {
+            var cells = WordSourceBody.cells(matchedRow);
+            var cell = cells.stream().filter(c -> !c.getParagraphs().isEmpty()).findFirst().orElse(null);
+            if (cell != null) {
+                return new Target(cell.getParagraphs().get(0), matchedRow, cell);
+            }
+        }
+        XWPFParagraph matchedParagraph = null;
+        int paraMatches = 0;
+        for (XWPFParagraph paragraph : document.getParagraphs()) {
+            if (normalizeForMatch(paragraph.getText()).contains(needle)) {
+                matchedParagraph = paragraph;
+                paraMatches++;
+            }
+        }
+        if (paraMatches == 1 && matchedParagraph != null) {
+            return new Target(matchedParagraph, null, null);
+        }
+        return null;
+    }
+
+    private static Target resolveByStructuralAnchor(XWPFDocument document, String anchor) {
+        var matcher = Pattern.compile("^(?:main:|answer:)?body/(\\d+)(?:/r(\\d+)(?:/c(\\d+))?)?").matcher(anchor.strip());
+        if (!matcher.find()) { return null; }
+        int bodyIdx = Integer.parseInt(matcher.group(1));
+        var elements = WordSourceBody.elements(document);
+        if (bodyIdx < 0 || bodyIdx >= elements.size()) { return null; }
+        var element = elements.get(bodyIdx);
+        if (element instanceof XWPFParagraph paragraph && matcher.group(2) == null) {
+            return new Target(paragraph, null, null);
+        }
+        if (element instanceof XWPFTable table && matcher.group(2) != null) {
+            int rowIdx = Integer.parseInt(matcher.group(2));
+            if (rowIdx < 0 || rowIdx >= table.getRows().size()) { return null; }
+            var row = table.getRows().get(rowIdx);
+            var cells = WordSourceBody.cells(row);
+            int colIdx = matcher.group(3) != null ? Integer.parseInt(matcher.group(3)) : 0;
+            var cell = colIdx >= 0 && colIdx < cells.size() ? cells.get(colIdx)
+                    : cells.stream().filter(c -> !c.getParagraphs().isEmpty()).findFirst().orElse(null);
+            if (cell != null && !cell.getParagraphs().isEmpty()) {
+                return new Target(cell.getParagraphs().get(0), row, cell);
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeForMatch(String value) {
+        return normalize(value == null ? "" : value.replaceAll("[☐☑☒■□]", ""));
+    }
+
+    private static String bestNeedle(String quote) {
+        if (quote == null || quote.isBlank()) { return ""; }
+        String best = "";
+        for (String part : quote.split("：|\\s*\\|\\s*|[\\r\\n]+|[☐☑☒■□]+")) {
+            String cleaned = part.replaceFirst("^\\d+(?:\\.\\d+)*\\s+", "").strip();
+            String norm = normalizeForMatch(cleaned);
+            if (norm.length() > best.length()) { best = norm; }
+        }
+        if (best.length() >= 4) { return best; }
+        return normalizeForMatch(quote);
     }
 
     private static Target target(XWPFDocument document, Note note) {
         var paragraph = AnnotatedOriginal.locateWord(document, note, true);
         XWPFTableCell cell = null;
         XWPFTableRow row = null;
-        var body = paragraph.getBody();
-        if (body instanceof XWPFTableCell current) {
-            cell = current;
+        if (paragraph.getBody() instanceof XWPFTableCell current) {
             row = current.getTableRow();
+            cell = current;
+            // 嵌套子表无应答列/控件时，回溯到外层主表行（规格子表 -> 主表的 Compliance / Remarks 列）。
+            while (row != null && row.getTable().getBody() instanceof XWPFTableCell outerCell
+                    && !hasAnswerColumn(row.getTable(), row)) {
+                cell = outerCell;
+                row = outerCell.getTableRow();
+            }
         }
         return new Target(paragraph, row, cell);
+    }
+
+    private static boolean hasAnswerColumn(XWPFTable table, XWPFTableRow row) {
+        var cells = WordSourceBody.cells(row);
+        var columns = columns(table, cells.size());
+        if (columns.comply >= 0 || columns.notComply >= 0 || columns.partial >= 0
+                || columns.conclusion >= 0 || columns.remark >= 0) { return true; }
+        for (var cell : cells) {
+            var xml = parse(cell.getCTTc().xmlText());
+            if (!checkboxes(xml.getDocumentElement()).isEmpty() || !dropdowns(xml.getDocumentElement()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static WriteResult writePlanned(Target target, Note note, TableExportPlan plan,
+                                            WordTableGrid grid, int rowIndex) {
+        List<WordTableGrid.Slot> logical = grid.row(rowIndex);
+        if (logical.isEmpty()) { return new WriteResult(WriteKind.FALLBACK); }
+        String conclusion = conclusion(note);
+        String mapped = plan.valueMap().get(conclusion);
+        if (mapped == null || mapped.isBlank()) { mapped = displayConclusion(note); }
+        if ("independent_checkbox_cols".equals(plan.strategy())) {
+            Integer column = plan.checkboxCols().get(conclusion);
+            var columns = columns(target.row().getTable(), grid.columnCount());
+            if (column == null) {
+                column = switch (conclusion) {
+                    case "不满足" -> columns.notComply;
+                    case "有条件 Comply" -> columns.partial >= 0 ? columns.partial : columns.comply;
+                    case "不适用" -> -1;
+                    default -> columns.comply;
+                };
+            }
+            if (column == null || column < 0 || column >= grid.columnCount()) {
+                return new WriteResult(WriteKind.FALLBACK);
+            }
+            setIndependentCheckbox(logical.get(column).cell(), true);
+            Set<Integer> others = new HashSet<>(plan.checkboxCols().values());
+            if (columns.comply >= 0) { others.add(columns.comply); }
+            if (columns.notComply >= 0) { others.add(columns.notComply); }
+            if (columns.partial >= 0) { others.add(columns.partial); }
+            for (int other : others) {
+                if (other >= 0 && other < grid.columnCount() && other != column) {
+                    setIndependentCheckbox(logical.get(other).cell(), false);
+                }
+            }
+            writeRemarkByGrid(note, plan, grid, rowIndex, logical.get(column).cell());
+            return new WriteResult(WriteKind.CONTROL);
+        }
+        int column = plan.conclusionCol();
+        if (column < 0 || column >= grid.columnCount()) { return new WriteResult(WriteKind.FALLBACK); }
+        var cell = logical.get(column).cell();
+        var xml = parse(cell.getCTTc().xmlText());
+        List<Element> checks = checkboxes(xml.getDocumentElement());
+        List<Element> dropdowns = dropdowns(xml.getDocumentElement());
+        if (checks.size() > 1) {
+            int selected = selectCheckbox(checks, mapped, conclusion);
+            if (selected < 0) { return new WriteResult(WriteKind.FALLBACK); }
+            for (int index = 0; index < checks.size(); index++) { setCheckbox(checks.get(index), index == selected); }
+            replace(xml, cell.getCTTc());
+            writeRemarkByGrid(note, plan, grid, rowIndex, cell);
+            return new WriteResult(WriteKind.CONTROL);
+        }
+        if (!dropdowns.isEmpty()) {
+            int selected = selectDropdown(dropdowns.get(0), mapped);
+            if (selected < 0) {
+                // 不破坏未知控件；有备注列时退而写备注，否则挂批注。
+                if (plan.remarkCol() >= 0 && plan.remarkCol() < grid.columnCount()
+                        && note.remark() != null && !note.remark().isBlank()) {
+                    setCellText(logical.get(plan.remarkCol()).cell(), note.remark().strip());
+                    return new WriteResult(WriteKind.TEXT);
+                }
+                return new WriteResult(WriteKind.FALLBACK);
+            }
+            setDropdown(dropdowns.get(0), selected);
+            replace(xml, cell.getCTTc());
+            writeRemarkByGrid(note, plan, grid, rowIndex, cell);
+            return new WriteResult(WriteKind.CONTROL);
+        }
+        String value = mapped;
+        if (plan.remarkCol() < 0 && note.remark() != null && !note.remark().isBlank()) {
+            value = mapped + "：" + note.remark().strip();
+        }
+        setCellText(cell, value);
+        writeRemarkByGrid(note, plan, grid, rowIndex, cell);
+        return new WriteResult(WriteKind.TEXT);
+    }
+
+    private static void writeRemarkByGrid(Note note, TableExportPlan plan, WordTableGrid grid, int rowIndex,
+                                          XWPFTableCell conclusionCell) {
+        int column = plan.remarkCol();
+        String remark = note.remark() == null ? "" : note.remark().strip();
+        if (column >= 0 && column < grid.columnCount()) {
+            String value = remark.isEmpty() && "write_na".equals(plan.blankRemarkBehavior()) ? "N/A" : remark;
+            setCellText(grid.row(rowIndex).get(column).cell(), value);
+        } else if (!remark.isEmpty()) {
+            appendRemarkParagraph(conclusionCell, remark);
+        }
+    }
+
+    private static int tableIndex(XWPFDocument document, XWPFTable table) {
+        var tables = document.getTables();
+        for (int index = 0; index < tables.size(); index++) {
+            if (tables.get(index).getCTTbl() == table.getCTTbl()) { return index; }
+        }
+        return -1;
     }
 
     private static void appendLegacyAnswer(Target target, Note note) {
@@ -68,72 +329,6 @@ final class WordAnswerWriter {
         if (answer.isEmpty() || paragraph.getText().contains(answer)) { return; }
         if (!paragraph.getText().isBlank()) { paragraph.createRun().addBreak(); }
         paragraph.createRun().setText(answer);
-    }
-
-    private static void writeTableRow(Target target, Note note) {
-        var row = target.row();
-        var cells = WordSourceBody.cells(row);
-        Columns columns = columns(row.getTable(), cells.size());
-        boolean independent = columns.comply >= 0 && columns.notComply >= 0;
-        if (independent) {
-            int selected = switch (conclusion(note)) {
-                case "不满足" -> columns.notComply;
-                case "有条件 Comply" -> columns.partial >= 0 ? columns.partial : columns.comply;
-                case "不适用" -> -1;
-                default -> columns.comply;
-            };
-            if (selected >= 0 && selected < cells.size()) {
-                setIndependentCheckbox(cells.get(selected), true);
-                if (columns.partial >= 0 && columns.partial != selected && columns.partial < cells.size()) {
-                    setIndependentCheckbox(cells.get(columns.partial), false);
-                }
-            }
-            if (columns.comply >= 0 && columns.comply < cells.size() && columns.comply != selected) {
-                setIndependentCheckbox(cells.get(columns.comply), false);
-            }
-            if (columns.notComply >= 0 && columns.notComply < cells.size() && columns.notComply != selected) {
-                setIndependentCheckbox(cells.get(columns.notComply), false);
-            }
-            writeRemark(cells, columns.remark, note);
-            return;
-        }
-        if (columns.conclusion >= 0 && columns.conclusion < cells.size()) {
-            var cell = cells.get(columns.conclusion);
-            var xml = parse(cell.getCTTc().xmlText());
-            List<Element> checks = checkboxes(xml.getDocumentElement());
-            List<Element> dropdowns = dropdowns(xml.getDocumentElement());
-            if (checks.size() > 1) {
-                setCheckboxGroup(checks, conclusion(note));
-                replace(xml, cell.getCTTc());
-            } else if (!dropdowns.isEmpty()) {
-                setDropdown(dropdowns.get(0), conclusion(note));
-                replace(xml, cell.getCTTc());
-            } else {
-                String value = displayConclusion(note);
-                if (columns.remark < 0 && note.remark() != null && !note.remark().isBlank()) {
-                    value = value + "：" + note.remark().strip();
-                }
-                setCellText(cell, value);
-            }
-            if (columns.remark >= 0) {
-                writeRemark(cells, columns.remark, note);
-            } else if ((checks.size() > 1 || !dropdowns.isEmpty()) && note.remark() != null && !note.remark().isBlank()) {
-                appendRemarkParagraph(cell, note.remark().strip());
-            }
-            return;
-        }
-        if (columns.remark >= 0 && columns.remark < cells.size()) {
-            String combined = note.remark() == null || note.remark().isBlank()
-                    ? displayConclusion(note) : displayConclusion(note) + "：" + note.remark().strip();
-            setCellText(cells.get(columns.remark), combined);
-            return;
-        }
-        appendLegacyAnswer(target, note);
-    }
-
-    private static void writeRemark(List<XWPFTableCell> cells, int column, Note note) {
-        if (column < 0 || column >= cells.size() || column == -1) { return; }
-        setCellText(cells.get(column), note.remark() == null ? "" : note.remark());
     }
 
     private static void writeBodyParagraph(XWPFParagraph paragraph, Note note) {
@@ -146,7 +341,7 @@ final class WordAnswerWriter {
             return;
         }
         if (!dropdowns.isEmpty()) {
-            setDropdown(dropdowns.get(0), conclusion(note));
+            setDropdownLegacy(dropdowns.get(0), conclusion(note));
             replace(xml, paragraph.getCTP());
             return;
         }
@@ -186,6 +381,20 @@ final class WordAnswerWriter {
         replace(xml, cell.getCTTc());
     }
 
+    private static int selectCheckbox(List<Element> checks, String mapped, String conclusion) {
+        String target = normalize(mapped);
+        for (int index = 0; index < checks.size(); index++) {
+            if (target.equals(normalize(label(checks.get(index))))) { return index; }
+        }
+        for (int index = 0; index < checks.size(); index++) {
+            if (!target.isEmpty() && normalize(label(checks.get(index))).contains(target)) { return index; }
+        }
+        for (int index = 0; index < checks.size(); index++) {
+            if (matchesConclusion(label(checks.get(index)), conclusion)) { return index; }
+        }
+        return -1;
+    }
+
     private static void setCheckboxGroup(List<Element> checks, String value) {
         for (var check : checks) {
             String label = normalize(label(check));
@@ -217,18 +426,35 @@ final class WordAnswerWriter {
         }
     }
 
-    private static void setDropdown(Element control, String value) {
+    private static List<Element> listItems(Element control) {
         Element properties = child(control, "sdtPr");
+        if (properties == null) { return List.of(); }
         Element list = child(properties, "dropDownList");
         if (list == null) { list = child(properties, "comboBox"); }
-        if (list == null) { return; }
-        List<Element> items = descendants(list, "listItem");
-        String selected = null;
-        for (var item : items) {
-            String display = attribute(item, "displayText");
-            if (matchesConclusion(display, value)) { selected = display.isBlank() ? attribute(item, "value") : display; break; }
+        return list == null ? List.of() : descendants(list, "listItem");
+    }
+
+    private static int selectDropdown(Element control, String mapped) {
+        String target = normalize(mapped);
+        var items = listItems(control);
+        for (int index = 0; index < items.size(); index++) {
+            if (target.equals(normalize(attribute(items.get(index), "displayText")))
+                    || target.equals(normalize(attribute(items.get(index), "value")))) { return index; }
         }
-        if (selected == null) { return; }
+        for (int index = 0; index < items.size(); index++) {
+            String display = normalize(attribute(items.get(index), "displayText"));
+            String value = normalize(attribute(items.get(index), "value"));
+            if (!target.isEmpty() && (display.contains(target) || value.contains(target))) { return index; }
+        }
+        return -1;
+    }
+
+    private static void setDropdown(Element control, int selectedIndex) {
+        var items = listItems(control);
+        if (selectedIndex < 0 || selectedIndex >= items.size()) { return; }
+        String display = attribute(items.get(selectedIndex), "displayText");
+        String selected = display.isBlank() ? attribute(items.get(selectedIndex), "value") : display;
+        Element properties = child(control, "sdtPr");
         Element placeholder = child(properties, "showingPlcHdr");
         if (placeholder != null) { placeholder.getParentNode().removeChild(placeholder); }
         Element content = child(control, "sdtContent");
@@ -242,6 +468,16 @@ final class WordAnswerWriter {
             Element text = add(run, "t", "http://schemas.openxmlformats.org/wordprocessingml/2006/main");
             setText(text, selected);
         }
+    }
+
+    private static void setDropdownLegacy(Element control, String value) {
+        int selected = -1;
+        var items = listItems(control);
+        for (int index = 0; index < items.size(); index++) {
+            if (matchesConclusion(attribute(items.get(index), "displayText"), value)
+                    || matchesConclusion(attribute(items.get(index), "value"), value)) { selected = index; break; }
+        }
+        setDropdown(control, selected);
     }
 
     private static boolean matchesConclusion(String label, String value) {
@@ -429,6 +665,7 @@ final class WordAnswerWriter {
     }
 
     private static String attribute(Element element, String name) {
+        if (element == null) { return ""; }
         for (int index = 0; index < element.getAttributes().getLength(); index++) {
             var item = element.getAttributes().item(index);
             if (name.equals(item.getLocalName()) || name.equals(item.getNodeName().replaceFirst("^.*:", ""))) {

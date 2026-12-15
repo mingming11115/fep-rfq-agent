@@ -6,7 +6,7 @@ import {craftRequest,craftSourceKey,craftDemoAsset,loadCraftDemo,uploadCraftFile
 import {createCraftProjectEditor} from '../craftEditorBridge';
 import {importDatabaseOriginal} from '../databaseSource.js';
 import {api} from '../authClient.js';
-import {activeClauseGutterPosition,clampFloatingBox,matchClausesInSelection} from '../wordSelectionClauses';
+import {clampFloatingBox,matchClausesInSelection} from '../wordSelectionClauses';
 import CraftResponseAdvice from './CraftResponseAdvice';
 import {AnnotationFilterView} from './annotationFilterView';
 import classicTemplate from '../../../../packages/craft-editors/site/classic.html?raw';
@@ -32,6 +32,8 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
   const locationTimer=useRef(null);
   const [backup,setBackup]=useState(null),[frameEpoch,setFrameEpoch]=useState(0);
   const [moreOpen,setMoreOpen]=useState(false),[requestingSave,setRequestingSave]=useState(false),[saveFailed,setSaveFailed]=useState(false),[downloading,setDownloading]=useState(false),[downloadError,setDownloadError]=useState(null);
+  const [freezing,setFreezing]=useState(false);
+  const freezeCanvas=useRef(null),freezeTimer=useRef(null),freezeToken=useRef(0),freezePrevDoc=useRef(''),syncPending=useRef(null),syncingRef=useRef(false);
   const moreTrigger=useRef(null),saveRequest=useRef(false),downloadRequest=useRef(false);
   const frame=useRef(null),overlay=useRef(null),tools=useRef(null),picker=useRef(null),editor=useRef(null),saveQueue=useRef(null);
   const alive=useRef(true),generation=useRef(0),dirtyRef=useRef(false),pendingSaves=useRef(0),abortLoad=useRef(null),saveWaiters=useRef([]);
@@ -233,8 +235,87 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
     &&(onDirectAddSelection||onExtractSelection||onSelectionBatchAction));
   const showFormatToolbarControl=Boolean(canEditBody&&meta?.fileType==='docx'&&editorState.editorToolsControlled);
 
+  function captureFreezeFrame(){
+    const overlayCanvas=freezeCanvas.current;
+    const sourceCanvas=frame.current?.contentDocument?.getElementById('wordcraft_canvas');
+    if(!overlayCanvas||!sourceCanvas||!sourceCanvas.width||!sourceCanvas.height){return false;}
+    try{
+      overlayCanvas.width=sourceCanvas.width;
+      overlayCanvas.height=sourceCanvas.height;
+      const ctx=overlayCanvas.getContext('2d');
+      ctx.clearRect(0,0,overlayCanvas.width,overlayCanvas.height);
+      ctx.drawImage(sourceCanvas,0,0,overlayCanvas.width,overlayCanvas.height);
+      // 同步显示冻结画布，避免在 React 下一帧渲染前 wordcraft:open 已清空画布闪出页首。
+      overlayCanvas.hidden=false;
+      window.clearTimeout(freezeTimer.current);
+      freezeToken.current++;
+      freezePrevDoc.current=editorState.documentOutline?.document||'';
+      setFreezing(true);
+      // 兜底释放：最多冻结 900ms，避免任何异常情况下画面卡住。
+      const token=freezeToken.current;
+      freezeTimer.current=window.setTimeout(()=>{if(alive.current&&freezeToken.current===token){setFreezing(false);}},900);
+      return true;
+    }catch{return false;}
+  }
+  function releaseFreezeFrame(){
+    if(!freezing){return;}
+    const token=freezeToken.current;
+    window.clearTimeout(freezeTimer.current);
+    // 等 2 帧确保 wordcraft 已把新文档滚回当前条款并完成 WebGL 绘制后再揭开冻结层。
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(alive.current&&freezeToken.current===token){setFreezing(false);}
+    }));
+  }
+  useEffect(()=>{
+    const currentDoc=editorState.documentOutline?.document||'';
+    if(freezing&&currentDoc&&currentDoc!==freezePrevDoc.current&&editorState.ready&&editorState.geometry?.status==='matched'&&editorState.geometry?.selectedId===selectedAnchor?.requirementId){
+      releaseFreezeFrame();
+    }
+  },[freezing,editorState.documentOutline?.document,editorState.ready,editorState.geometry?.status,editorState.geometry?.selectedId,editorState.geometry?.ranges,selectedAnchor?.requirementId]);
+
   useEffect(()=>{
     if(!editorHandleRef) { return; }
+    async function runSync(answers){
+      if(!alive.current||!reference?.id||meta?.fileType!=='docx'||!Array.isArray(answers)||!answers.length) { return null; }
+      if(syncingRef.current){syncPending.current=answers;return null;}
+      syncingRef.current=true;
+      try{
+        let currentAnswers=answers,lastMeta=null;
+        while(currentAnswers&&alive.current){
+          syncPending.current=null;
+          if(dirtyRef.current||pendingSaves.current>0){
+            const ok=await editorHandleRef.current?.saveIfDirty?.();
+            if(!ok||!alive.current) { return lastMeta; }
+          }
+          const nextMeta=await craftRequest(`/documents/${encodeURIComponent(reference.id)}/sync-answers`,reference,{
+            method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({answers:currentAnswers}),
+          });
+          lastMeta=nextMeta;
+          if(!alive.current) { return lastMeta; }
+          if(nextMeta&&nextMeta.revision!==meta?.revision&&(nextMeta.syncedCount==null||nextMeta.syncedCount>0)){
+            const binary=await craftRequest(`/documents/${encodeURIComponent(reference.id)}/download?kind=review`,reference,{binary:true});
+            const content=await binary.arrayBuffer();
+            if(alive.current){
+              saveQueue.current?.syncRevision(nextMeta.revision);
+              setMeta(nextMeta);
+              captureFreezeFrame();
+              if(!editor.current?.reloadBytes(nextMeta.name||meta?.name||reference.name,content,nextMeta.revision)){
+                setFreezing(false);
+                setBytes(content);
+              }
+            }
+          }
+          currentAnswers=syncPending.current;
+        }
+        return lastMeta;
+      }catch(cause){
+        console.error('同步应答到左侧 Word 原件失败', cause);
+        setFreezing(false);
+        return null;
+      }finally{
+        syncingRef.current=false;
+      }
+    }
     editorHandleRef.current={
       isDirty:()=>dirtyRef.current||pendingSaves.current>0,
       saveIfDirty:async()=>{
@@ -248,9 +329,10 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
         if(!dirtyRef.current&&!pendingSaves.current) { return true; }
         return settled;
       },
+      syncAnswers:runSync,
     };
     return()=>{ if(editorHandleRef.current) { editorHandleRef.current=null; } };
-  },[editorHandleRef,canSaveFile]);
+  },[editorHandleRef,canSaveFile,reference?.id,reference?.access,meta?.fileType,meta?.revision]);
 
   useEffect(()=>{
     if(!hasSelectionOverlayActions||!editor.current){
@@ -307,17 +389,14 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
   }
   const selectionMatchedRows=selectionSnapshot?.matchedRows||[];
   const selectionBubblePos=hasSelectionOverlayActions
-    ? clampFloatingBox(editorState.selectionRect,editorState.geometry?.clip,{width:selectionMatchedRows.length>=2?320:230,height:38})
-    : null;
-  const gutterPos=onClauseQuickAction&&activeClauseMeta&&activeClauseMeta.id===selectedAnchor?.requirementId&&editorState.geometry?.selectedId===activeClauseMeta.id
-    ? activeClauseGutterPosition(editorState.geometry)
+    ? clampFloatingBox(editorState.selectionRect,editorState.geometry?.clip,{width:selectionMatchedRows.length>=2?320:340,height:38})
     : null;
   return <section className={`office-source craft-source detail-source ${expanded?'office-source-expanded':''}${selectionBubblePos?' craft-has-selection-bubble':''}`} aria-label="Word / PDF 原文件批阅">
     <link rel="stylesheet" href={`${import.meta.env.BASE_URL}word-comments.css`} precedence="craft-comments"/>
     <div className={`office-toolbar ${toolbar?'rfq-document-toolbar':''}`} role={toolbar?'toolbar':undefined} aria-label={toolbar?'文档工具栏':undefined}>
       {toolbar?<div className="office-title rfq-document-identity"><div className="rfq-document-file">{toolbar.fileSelector}</div>{toolbar.fileAction}<span className="rfq-document-version">{source.sourceVersion}</span><small className={`rfq-file-state is-${fileState}`} role="status" aria-label="文件保存状态" title={`${fileStateText} · 批阅副本 · ${accessText} · ${fileName}`}><i aria-hidden="true"/><span className="rfq-file-state-label">{fileStateText}</span></small></div>:<div className="office-title"><FileText size={17}/><div><strong>{fileName}</strong><small role="status">批阅副本 · {accessText} · 批注与协作记录联动{saving?' · 保存中':dirty?' · 有未保存修改':''}</small></div></div>}
       <div className="office-actions">{toolbar?.actions}{showFormatToolbarControl&&<Button size="small" type={editorState.editorToolsVisible?'primary':'default'} aria-label="Word 格式工具栏" title={editorState.editorToolsVisible?'隐藏 Word 格式工具栏':'展开 Word 格式工具栏（表格/填空/勾选/撤销）'} icon={<Pencil size={13}/>} onClick={()=>void toggleEditorTools()}><span className="rfq-editor-tools-label">格式</span></Button>}{canExtractSelection&&<Button size="small" type="primary" loading={readingSelection} onMouseDown={event=>event.preventDefault()} onClick={extractSelection}>抽取条款</Button>}<Button size="small" aria-label="定位当前条款" title={locating?'正在定位当前条款':'定位当前条款'} disabled={!canLocate||locating} loading={locating} icon={<AimOutlined/>} onClick={()=>locateClause()}/><Button size="small" title={expanded?'还原原文件区':'放大原文件区'} aria-label={expanded?'还原原文件区':'放大原文件区'} onClick={()=>setExpanded(!expanded)}>{expanded?<FullscreenExitOutlined/>:<FullscreenOutlined/>}</Button>
-      <Dropdown open={moreOpen} onOpenChange={setMoreOpen} trigger={['click']} placement="bottomRight" destroyOnHidden overlayClassName="rfq-file-menu" menu={{items:[{key:'save',disabled:!canSaveFile||saving||requestingSave,label:<span className="rfq-file-menu-save"><span>保存批阅稿</span><kbd>Ctrl/Cmd+S</kbd></span>},...(meta?.fileType==='docx'&&effectiveEditBody&&editorState.editorToolsControlled?[{key:'tools',label:editorState.editorToolsVisible?'隐藏 Word 格式工具栏':'显示 Word 格式工具栏'}]:[]),{type:'divider'},{key:'original',disabled:!canDownloadFile||downloading,label:'下载原件'},{key:'review',disabled:!canDownloadFile||downloading,label:'下载已保存批阅稿'}],onClick:({key})=>{setMoreOpen(false);if(key==='save') { void saveFile(); } else if(key==='tools') { void toggleEditorTools(); } else { void downloadFile(key); }},onKeyDown:event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setMoreOpen(false);moreTrigger.current?.focus();}}}}><Button ref={moreTrigger} size="small" aria-label="更多文件操作" title="更多" aria-haspopup="menu" aria-expanded={moreOpen} icon={<MoreHorizontal size={14}/>}/></Dropdown></div>
+      <Dropdown open={moreOpen} onOpenChange={setMoreOpen} trigger={['click']} placement="bottomRight" destroyOnHidden overlayClassName="rfq-file-menu" menu={{items:[{key:'save',disabled:!canSaveFile||saving||requestingSave,label:<span className="rfq-file-menu-save"><span>保存批阅稿</span><kbd>Ctrl/Cmd+S</kbd></span>},{type:'divider'},{key:'original',disabled:!canDownloadFile||downloading,label:'下载原件'},{key:'review',disabled:!canDownloadFile||downloading,label:'下载已保存批阅稿'}],onClick:({key})=>{setMoreOpen(false);if(key==='save') { void saveFile(); } else { void downloadFile(key); }},onKeyDown:event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setMoreOpen(false);moreTrigger.current?.focus();}}}}><Button ref={moreTrigger} size="small" aria-label="更多文件操作" title="更多" aria-haspopup="menu" aria-expanded={moreOpen} icon={<MoreHorizontal size={14}/>}/></Dropdown></div>
     </div>
     {directory}
     {selectionError&&<Alert type="error" showIcon message={selectionError} closable onClose={()=>setSelectionError('')}/>}
@@ -330,6 +409,7 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
       <div className="craft-editor-and-advice">
       <div className="craft-editor-viewport">
         <iframe key={frameEpoch} ref={frame} title={meta?.fileType==='pdf'?'PDF 原文与统一批注':'Word 原文与统一批注'} allow="fullscreen; clipboard-read; clipboard-write"/>
+        <canvas ref={freezeCanvas} className="craft-freeze-overlay" hidden={!freezing} aria-hidden="true"/>
         <div className="word-classic-document original-comments" ref={overlay}/>
         {selectionBubblePos&&<div className="rfq-word-selection-bubble" role="toolbar" aria-label="文档划选快捷操作" style={{left:selectionBubblePos.left+'px',top:selectionBubblePos.top+'px'}} onMouseDown={event=>event.preventDefault()}>
           {selectionMatchedRows.length>=2&&onSelectionBatchAction?<>
@@ -340,12 +420,12 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
           </>:<>
             {onDirectAddSelection&&<Button size="small" type="primary" loading={readingSelection} icon={<Plus size={12}/>} onClick={()=>void directAddSelection()}>直接设为条款</Button>}
             {onExtractSelection&&<Button size="small" loading={readingSelection} onClick={()=>void extractSelection()}>AI 拆解</Button>}
+            {onClauseQuickAction&&activeClauseMeta&&<>
+              <button type="button" className={`rfq-gutter-btn is-confirm${activeClauseMeta.confirmed?' is-done':''}`} disabled={!activeClauseMeta.canConfirm||activeClauseMeta.busy} title={activeClauseMeta.confirmed?'本条已确认放行':activeClauseMeta.canConfirm?'签字放行本条（确认）':'当前账号无本条确认权限'} aria-label="确认放行本条" onClick={()=>onClauseQuickAction('confirm')}><Check size={13}/></button>
+              {activeClauseMeta.canMergePrev&&<button type="button" className="rfq-gutter-btn" disabled={activeClauseMeta.busy} title="并入上一条（解决拆分过细）" aria-label="并入上一条" onClick={()=>onClauseQuickAction('merge-prev')}><CornerUpLeft size={13}/></button>}
+              {activeClauseMeta.canExclude&&<button type="button" className="rfq-gutter-btn is-danger" disabled={activeClauseMeta.busy} title="标为无需应答（移出待处理）" aria-label="标为无需应答" onClick={()=>onClauseQuickAction('exclude')}><X size={13}/></button>}
+            </>}
           </>}
-        </div>}
-        {gutterPos&&<div className={`rfq-word-gutter-capsule${activeClauseMeta.confirmed?' is-confirmed':''}`} role="toolbar" aria-label="当前条款页边快捷操作" style={{left:gutterPos.left+'px',top:gutterPos.top+'px'}} onMouseDown={event=>event.preventDefault()}>
-          <button type="button" className={`rfq-gutter-btn is-confirm${activeClauseMeta.confirmed?' is-done':''}`} disabled={!activeClauseMeta.canConfirm||activeClauseMeta.busy} title={activeClauseMeta.confirmed?'本条已确认放行':activeClauseMeta.canConfirm?'签字放行本条（确认）':'当前账号无本条确认权限'} aria-label="页边确认放行本条" onClick={()=>onClauseQuickAction('confirm')}><Check size={13}/></button>
-          {activeClauseMeta.canMergePrev&&<button type="button" className="rfq-gutter-btn" disabled={activeClauseMeta.busy} title="并入上一条（解决拆分过细）" aria-label="页边并入上一条" onClick={()=>onClauseQuickAction('merge-prev')}><CornerUpLeft size={13}/></button>}
-          {activeClauseMeta.canExclude&&<button type="button" className="rfq-gutter-btn is-danger" disabled={activeClauseMeta.busy} title="标为无需应答（移出待处理）" aria-label="页边标为无需应答" onClick={()=>onClauseQuickAction('exclude')}><X size={13}/></button>}
         </div>}
         {!editorState.ready&&!error&&<div className="office-loading"><Spin/><span>正在打开原文件…</span></div>}
         {showLocationNotice&&<div className="office-clause-status craft-location-notice" data-clause-status={sourceStatus} aria-label="定位结果">

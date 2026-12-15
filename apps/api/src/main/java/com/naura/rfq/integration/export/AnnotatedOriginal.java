@@ -101,13 +101,31 @@ public final class AnnotatedOriginal {
     }
 
     public static byte[] wordWithAnswers(byte[] original, List<Note> notes) throws IOException {
+        return wordWithAnswersWithReport(original, notes, Map.of()).bytes();
+    }
+
+    /** 按每张表的导出计划回填，并返回写入回执；plans 为 null 或缺失的表走确定性规则降级。 */
+    public static ExportResult wordWithAnswersWithReport(byte[] original, List<Note> notes,
+                                                         Map<Integer, TableExportPlan> plans) throws IOException {
         try (var document = new XWPFDocument(new ByteArrayInputStream(original));
              var output = new ByteArrayOutputStream()) {
-            WordAnswerWriter.write(document, notes);
+            var report = WordAnswerWriter.write(document, notes, plans);
             document.write(output);
-            return output.toByteArray();
+            return new ExportResult(output.toByteArray(), report);
         }
     }
+
+    /** 左侧预览实时同步专用：尽力匹配并回填已填答复，单条失配不阻塞整体同步。 */
+    public static ExportResult wordWithAnswersBestEffort(byte[] original, List<Note> notes) throws IOException {
+        try (var document = new XWPFDocument(new ByteArrayInputStream(original));
+             var output = new ByteArrayOutputStream()) {
+            var report = WordAnswerWriter.writeBestEffort(document, notes, Map.of());
+            document.write(output);
+            return new ExportResult(output.toByteArray(), report);
+        }
+    }
+
+    public record ExportResult(byte[] bytes, WordAnswerWriter.ExportReport report) {}
 
     private static void allowTableRowsToExpand(XWPFParagraph paragraph) {
         var body = paragraph.getBody();
@@ -139,33 +157,36 @@ public final class AnnotatedOriginal {
     public static byte[] word(byte[] original, List<Note> notes) throws IOException {
         try (var document = new XWPFDocument(new ByteArrayInputStream(original));
              var output = new ByteArrayOutputStream()) {
-            var comments = document.getDocComments();
-            if (comments == null) {
-                comments = document.createComments();
-            }
-            BigInteger id = comments.getComments().stream().map(XWPFComment::getId).map(BigInteger::new)
-                    .max(BigInteger::compareTo).orElse(BigInteger.valueOf(-1));
             for (var note : notes) {
-                var paragraph = locateWord(document, note, false);
-                id = id.add(BigInteger.ONE);
-                var comment = comments.createComment(id);
-                comment.setAuthor(AUTHOR);
-                for (String line : note.text().split("\\R", -1)) comment.createParagraph().createRun().setText(line);
-                var xml = paragraph.getCTP();
-                var rangeStart = xml.addNewCommentRangeStart();
-                rangeStart.setId(id);
-                try (var start = rangeStart.newCursor(); var target = xml.newCursor()) {
-                    if (target.toFirstChild() && (!xml.isSetPPr() || target.toNextSibling())
-                            && !start.isAtSamePositionAs(target)) {
-                        start.moveXml(target);
-                    }
-                }
-                xml.addNewCommentRangeEnd().setId(id);
-                paragraph.createRun().getCTR().addNewCommentReference().setId(id);
+                appendWordComment(document, locateWord(document, note, false), note);
             }
             document.write(output);
             return output.toByteArray();
         }
+    }
+
+    /** 单行安全降级：在原文段落挂一条正式 Word 批注，不修改表格正文。 */
+    public static void appendWordComment(XWPFDocument document, XWPFParagraph paragraph, Note note) {
+        var comments = document.getDocComments();
+        if (comments == null) {
+            comments = document.createComments();
+        }
+        BigInteger id = comments.getComments().stream().map(XWPFComment::getId).map(BigInteger::new)
+                .max(BigInteger::compareTo).orElse(BigInteger.valueOf(-1)).add(BigInteger.ONE);
+        var comment = comments.createComment(id);
+        comment.setAuthor(AUTHOR);
+        for (String line : note.text().split("\\R", -1)) comment.createParagraph().createRun().setText(line);
+        var xml = paragraph.getCTP();
+        var rangeStart = xml.addNewCommentRangeStart();
+        rangeStart.setId(id);
+        try (var start = rangeStart.newCursor(); var target = xml.newCursor()) {
+            if (target.toFirstChild() && (!xml.isSetPPr() || target.toNextSibling())
+                    && !start.isAtSamePositionAs(target)) {
+                start.moveXml(target);
+            }
+        }
+        xml.addNewCommentRangeEnd().setId(id);
+        paragraph.createRun().getCTR().addNewCommentReference().setId(id);
     }
 
     static XWPFParagraph locateWord(XWPFDocument document, Note note, boolean acceptRuleQuote) {

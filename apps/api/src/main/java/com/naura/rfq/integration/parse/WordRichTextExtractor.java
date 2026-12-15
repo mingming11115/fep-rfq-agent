@@ -44,7 +44,7 @@ public class WordRichTextExtractor {
         }
         Element xml = (Element) paragraph.getCTP().getDomNode();
         readNode(xml, semantic, clean, anchor, bestAnchor, controls);
-        return new RichText(semantic.toString().strip(), clean.toString().strip(), bestAnchor.toString().strip(),
+        return new RichText(semantic.toString().strip(), clean.toString().strip(), anchorQuote(bestAnchor),
                 attribute(xml, "paraId").isBlank() ? null : attribute(xml, "paraId"), List.copyOf(controls));
     }
 
@@ -56,23 +56,37 @@ public class WordRichTextExtractor {
             if ("pPr".equals(name) || "rPr".equals(name) || "sdtPr".equals(name) || "bookmarkStart".equals(name)
                     || "bookmarkEnd".equals(name) || "proofErr".equals(name) || "commentRangeStart".equals(name)
                     || "commentRangeEnd".equals(name) || "commentReference".equals(name)) { continue; }
+            if ("drawing".equals(name) || "pict".equals(name) || "txbxContent".equals(name)) {
+                // 文本框文字进入语义/净文本，但不进入 anchorQuote，避免破坏原文定位。
+                readTextboxes(element, semantic, clean);
+                continue;
+            }
             if ("r".equals(name)) {
                 String text = runText(element);
-                if (text.isEmpty()) { continue; }
-                boolean deleted = struck(element);
-                if (deleted) {
-                    semantic.append("~~").append(text).append("~~");
-                    resetAnchor(anchor, bestAnchor);
-                } else {
-                    semantic.append(text);
-                    clean.append(text);
-                    anchor.append(text);
-                    rememberAnchor(anchor, bestAnchor);
+                if (!text.isEmpty()) {
+                    boolean deleted = struck(element);
+                    if (deleted) {
+                        // 5.5-2 样式删除线：wordcraft 的 para.text 原样保留该类文字，
+                        // anchorQuote 必须同步保留，避免高亮句子被截断；业务文本仍以 ~~ 标记剔除。
+                        semantic.append("~~").append(text).append("~~");
+                        anchor.append(text);
+                        rememberAnchor(anchor, bestAnchor);
+                    } else {
+                        semantic.append(text);
+                        clean.append(text);
+                        anchor.append(text);
+                        rememberAnchor(anchor, bestAnchor);
+                    }
                 }
+                // 文本框通常嵌在 run 的 w:drawing / w:pict 内，需要单独递归读取。
+                readTextboxes(element, semantic, clean);
             } else if ("del".equals(name)) {
+                // 5.5-1 审阅删除 delText：wordcraft 的 para.text 原样保留并拼成 500800，
+                // anchorQuote 同步保留；cleanValidText 仍剔除删除文字。
                 String text = text(element);
                 semantic.append("~~").append(text).append("~~");
-                resetAnchor(anchor, bestAnchor);
+                anchor.append(text);
+                rememberAnchor(anchor, bestAnchor);
             } else if ("p".equals(name) || "xml-fragment".equals(name) || "ins".equals(name) || "smartTag".equals(name) || "customXml".equals(name)
                     || "sdtContent".equals(name) || "hyperlink".equals(name) || "fldSimple".equals(name)) {
                 readNode(element, semantic, clean, anchor, bestAnchor, controls);
@@ -84,6 +98,51 @@ public class WordRichTextExtractor {
                 if (symbol.startsWith("[")) { resetAnchor(anchor, bestAnchor); }
                 else { clean.append(symbol); anchor.append(symbol); rememberAnchor(anchor, bestAnchor); }
             }
+        }
+    }
+
+    /** 递归读取 drawing / pict 下的 w:txbxContent 文本框段落；不改动 anchor 缓冲。 */
+    private static void readTextboxes(Element node, StringBuilder semantic, StringBuilder clean) {
+        for (Element box : textboxContents(node)) {
+            StringBuilder text = new StringBuilder();
+            for (Element paragraph : descendants(box, "p")) {
+                String value = text(paragraph).strip();
+                if (value.isEmpty()) { continue; }
+                if (!text.isEmpty()) { text.append(' '); }
+                text.append(value);
+            }
+            if (text.isEmpty()) { continue; }
+            semantic.append("[文本框:").append(text).append(']');
+            clean.append(text);
+        }
+    }
+
+    private static List<Element> textboxContents(Element node) {
+        List<Element> result = new ArrayList<>();
+        if ("txbxContent".equals(localName(node))) { result.add(node); }
+        collectTextboxes(node, result);
+        return result;
+    }
+
+    private static void collectTextboxes(Element root, List<Element> result) {
+        for (Node child = root.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (!(child instanceof Element element)) { continue; }
+            if ("txbxContent".equals(localName(element))) { result.add(element); }
+            collectTextboxes(element, result);
+        }
+    }
+
+    private static List<Element> descendants(Element root, String name) {
+        List<Element> result = new ArrayList<>();
+        collectDescendants(root, name, result);
+        return result;
+    }
+
+    private static void collectDescendants(Element root, String name, List<Element> result) {
+        for (Node child = root.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (!(child instanceof Element element)) { continue; }
+            if (name.equals(localName(element))) { result.add(element); }
+            collectDescendants(element, name, result);
         }
     }
 
@@ -103,7 +162,11 @@ public class WordRichTextExtractor {
             boolean state = truthy(value(checked, "val"));
             controls.add(new ControlInfo("checkbox_sdt", tag, "", state, "", List.of()));
             semantic.append(state ? "[已勾选]" : "[未勾选]");
-            resetAnchor(anchor, bestAnchor);
+            // 5.5-3 勾选框：w:sdtContent 内的 ☒/☐ 就在 wordcraft 的 para.text 中，
+            // anchorQuote 必须保留，否则整句被控件截断。业务文本仍输出勾选状态。
+            // 只取 <w:t> 文本，避免把 XML 格式化缩进（裸空白节点）混入 anchorQuote。
+            anchor.append(content == null ? "" : runTexts(content));
+            rememberAnchor(anchor, bestAnchor);
             return;
         }
         Element dropdown = child(properties, "dropDownList");
@@ -117,15 +180,19 @@ public class WordRichTextExtractor {
                     options.add(display.isBlank() ? attribute(element, "value") : display);
                 }
             }
-            String selected = content == null ? "" : text(content).strip();
+            // 5.5-4 下拉框：sdtContent 内的显示文字（含 showingPlcHdr 占位符）就在
+            // wordcraft 的 para.text 中，rawDisplay 原样进入 anchorQuote；
+            // showingPlcHdr 仅影响业务 selected（置空 → [下拉未选]），不截断定位文本。
+            String rawDisplay = content == null ? "" : runTexts(content).strip();
+            anchor.append(rawDisplay);
+            rememberAnchor(anchor, bestAnchor);
+            String selected = rawDisplay;
             if (child(properties, "showingPlcHdr") != null) { selected = ""; }
             controls.add(new ControlInfo(kind, tag, "", false, selected, List.copyOf(options)));
             semantic.append(selected.isEmpty() ? "[下拉未选]" : "[下拉选值: " + selected + "]");
             if (!selected.isEmpty()) {
                 clean.append(selected);
-                anchor.append(selected);
-                rememberAnchor(anchor, bestAnchor);
-            } else { resetAnchor(anchor, bestAnchor); }
+            }
             return;
         }
         Element field = child(properties, "ffData");
@@ -196,6 +263,28 @@ public class WordRichTextExtractor {
         return "";
     }
 
+    /** 递归收集元素内所有 <w:t>/<w:delText> 文本，忽略 XML 格式化产生的裸空白节点。 */
+    private static String runTexts(Element element) {
+        StringBuilder text = new StringBuilder();
+        collectRunTexts(element, text);
+        return text.toString();
+    }
+
+    private static void collectRunTexts(Element parent, StringBuilder text) {
+        for (Node child = parent.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (!(child instanceof Element element)) { continue; }
+            String name = localName(element);
+            if ("t".equals(name) || "delText".equals(name)) { text.append(nodeText(element)); }
+            else if ("tab".equals(name)) { text.append('\t'); }
+            else if ("br".equals(name) || "cr".equals(name)) { text.append('\n'); }
+            else if ("noBreakHyphen".equals(name)) { text.append('‑'); }
+            else if ("softHyphen".equals(name)) { text.append('\u00ad'); }
+            else if (!"rPr".equals(name) && !"sdtPr".equals(name) && !"pPr".equals(name)) {
+                collectRunTexts(element, text);
+            }
+        }
+    }
+
     private static String runText(Element run) {
         StringBuilder text = new StringBuilder();
         for (Node child = run.getFirstChild(); child != null; child = child.getNextSibling()) {
@@ -228,6 +317,15 @@ public class WordRichTextExtractor {
             if (!value.matches("(?i)false|0|off")) { return true; }
         }
         return child(properties, "dstrike") != null;
+    }
+
+    /**
+     * anchorQuote 必须 1:1 贴合 wordcraft 的 para.text。wordcraft 把 \r\n\t 都视作空白，
+     * 这里把这些控制空白规整为普通空格，但保留原文连续空格（如 1.4 的四个空格），
+     * 只 strip 首尾，确保定位文本连贯且不被控件/删除线截断。
+     */
+    private static String anchorQuote(StringBuilder best) {
+        return best.toString().replaceAll("[\\r\\n\\t]+", " ").strip();
     }
 
     private static void resetAnchor(StringBuilder anchor, StringBuilder best) {

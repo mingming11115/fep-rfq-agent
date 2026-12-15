@@ -33,10 +33,15 @@ public class WordMarkdownExtractor {
     private static final String PROMPT = RequirementExtractionPrompt.RULES + """
 
         输入为带 [S数字] 来源标记的 Word Markdown。仅返回 JSON 对象，保留示例中的全部字段。
-        requirements 每项包含 customerClauseNo（客户条款号）、title（标题）、requirementText（要求正文）、specification（规格）
-        和 sourceRefs（来源 ID 数组）。sourceRefs 第一个 ID 必须是要求所在的正文或数据行，其余是补充来源。只用输入中的 ID，如 "S3"。
+        requirements 每项包含 customerClauseNo（客户条款号）、title（标题）、requirementText（要求正文）、specification（规格），
+        以及三个定位决策字段：
+        - primarySourceId：主定位。要求正文所在的段落或表格数据行的 [S编号]，只能选一个，必须原样使用输入中的 ID。
+        - supportingSourceIds：补充定位的 [S编号] 数组（表头、适用条件、相邻说明等），没有时填 []。
+        - answerSlotId：已有答复/待填槽位所在单元格的 [S编号]（表格单元格里的标记，行尾或单元格内可见），没有时填空字符串 ""。
+        只用输入中出现过的 ID，禁止编造，也禁止用改写后的正文代替 ID。
+        旧格式 sourceRefs 数组仍兼容：未给出 primarySourceId 时取 sourceRefs[0] 为主定位，其余为补充定位。
         ignoredSourceRefs 列出未被任何条款引用的来源 ID。数组无内容时填 []。
-        {"requirements":[{"customerClauseNo":"2.1","title":"额定负载","requirementText":"额定负载至少为 5 kg。","specification":"5 kg","sourceRefs":["S0"]}],"ignoredSourceRefs":[]}
+        {"requirements":[{"customerClauseNo":"2.1","title":"刻蚀均匀性","requirementText":"片内刻蚀均匀性（WiW, 3σ）不超过 2.5%。","specification":"≤ 2.5%","primarySourceId":"S12","supportingSourceIds":["S10"],"answerSlotId":"S100003"}],"ignoredSourceRefs":[]}
         """;
 
     /** 单个批次的执行结果：是否成功、主要来源 S 编号、请求字符数与失败原因。 */
@@ -238,7 +243,10 @@ public class WordMarkdownExtractor {
         if (primary.isEmpty()) {
             return new Attempt(true, "", 0, null);
         }
-        String prompt = PROMPT + "\n本批的主要来源为 " + primary.stream().map(id -> "S" + id).collect(Collectors.joining(", "))
+        // 单元格编号只作为 answerSlotId 候选，不列进「只输出主要来源在此列表内的条款」的约束里。
+        String listed = primary.stream().filter(id -> !validation.isCellNode(id))
+                .map(id -> "S" + id).collect(Collectors.joining(", "));
+        String prompt = PROMPT + "\n本批的主要来源为 " + (listed.isEmpty() ? "（见正文来源标记）" : listed)
                 + "。只输出主要来源在此列表内的条款。其他来源可作为表头、条件或相邻正文引用。";
         try {
             if (batch.markdown().length() > maxChars) {
@@ -291,19 +299,22 @@ public class WordMarkdownExtractor {
         return validation.result(extractor, batches);
     }
 
+    /** 模型对一条条款给出的三个定位决策，编号均已通过严格查表校验。 */
+    private record Selection(int primary, List<Integer> supporting, int answerSlot, boolean invalid) { }
+
     private class Validation {
         private final WordMarkdownReader.Content content;
         private final Set<Integer> tableHeaders;
         private final List<ExtractedRequirement> requirements = new ArrayList<>();
         private final List<String> issues;
         private final Set<Integer> covered = new HashSet<>();
-        private final Map<Integer, RawBlock> blocks;
+        private final SourceNodeIndex nodes;
 
         Validation(WordMarkdownReader.Content content, Set<Integer> tableHeaders) {
             this.content = content;
             this.tableHeaders = tableHeaders;
             this.issues = new ArrayList<>(content.issues());
-            this.blocks = content.blocks().stream().collect(Collectors.toMap(RawBlock::index, block -> block));
+            this.nodes = content.sourceNodes() == null ? SourceNodeIndex.of(content.blocks()) : content.sourceNodes();
         }
 
         void add(JsonNode response, Set<Integer> visible, Set<Integer> primarySources) throws DocumentReadException {
@@ -312,8 +323,8 @@ public class WordMarkdownExtractor {
             }
             for (JsonNode ignored : response.path("ignoredSourceRefs")) {
                 int index = sourceIndex(ignored);
-                if (primarySources.contains(index)) {
-                    covered.add(index);
+                if (primarySources.contains(nodes.owningBlock(index))) {
+                    covered.add(nodes.owningBlock(index));
                 } else if (!visible.contains(index) || !content.availableSources().contains(index)) {
                     issues.add("模型返回了无效的忽略来源");
                 }
@@ -324,46 +335,150 @@ public class WordMarkdownExtractor {
                     issues.add("模型返回了空条款");
                     continue;
                 }
-                var sourceIndices = new TreeSet<Integer>();
-                var invalid = !candidate.path("sourceRefs").isArray() || candidate.path("sourceRefs").isEmpty();
-                for (JsonNode id : candidate.path("sourceRefs")) {
-                    int index = sourceIndex(id);
-                    if (visible.contains(index) && content.availableSources().contains(index) && blocks.containsKey(index)) {
-                        sourceIndices.add(index);
-                    } else {
-                        invalid = true;
-                    }
-                }
-                var sources = sourceIndices.stream().map(blocks::get).toList();
-                logMergedTableRows(sourceIndices);
-                int designatedPrimary = sourceIndex(candidate.path("sourceRefs").path(0));
-                var ordered = sources.stream().sorted(Comparator.comparingInt(block -> {
-                    if (tableHeaders.contains(block.index())) {
-                        return 3;
-                    }
-                    int priority = sourcePriority(block);
-                    return block.index() == designatedPrimary && priority < 2 ? -1 : priority;
-                }))
-                        .toList();
-                var primary = ordered.isEmpty() ? null : ordered.get(0);
-                if (primary != null && !primarySources.contains(primary.index())) {
+                Selection selection = select(candidate, visible, primarySources);
+                if (selection == null) {
                     continue;
                 }
-                covered.addAll(sourceIndices);
-                String extractedQuote = candidate.path("requirementText").asText("");
-                var refs = ordered.stream().map(block -> new SourceRef(block.anchorForQuote(extractedQuote), block.text())).toList();
-                String original = sources.stream().map(RawBlock::text).collect(Collectors.joining("\n"));
+                if (selection.primary() < 0) {
+                    // 模型给出的编号全部无法定位：保留条款并标记需核对，绝不猜测或复用改写文本当定位。
+                    String invalidMetrics = rules.sourcedMetrics("", candidate.path("specification").asText("").strip());
+                    requirements.add(new ExtractedRequirement(requirements.size(), -1, "",
+                            candidate.path("customerClauseNo").asText(""), candidate.path("title").asText(""), 1, null,
+                            "", requirement, invalidMetrics, null, null, "模型引用缺失或无法定位，请核对原文", List.of()));
+                    continue;
+                }
+                var ordered = new ArrayList<Integer>();
+                ordered.add(selection.primary());
+                selection.supporting().stream()
+                        .sorted(Comparator.comparingInt(this::supportingPriority))
+                        .forEach(ordered::add);
+                // 严格查表：编号只用来取原生 (anchor, anchorQuote)，绝不用模型改写的 requirementText 覆盖 quote。
+                var refs = new ArrayList<SourceRef>();
+                SourceRef primaryRef = nodes.resolve(selection.primary(), requirement);
+                if (primaryRef == null) {
+                    continue;
+                }
+                refs.add(primaryRef);
+                for (int id : ordered.subList(1, ordered.size())) {
+                    SourceRef ref = nodes.resolve(id, requirement);
+                    if (ref != null && !refs.contains(ref)) {
+                        refs.add(ref);
+                    }
+                }
+                int slot = selection.answerSlot();
+                if (slot >= 0 && !ordered.contains(slot)) {
+                    SourceRef ref = nodes.resolve(slot, "");
+                    if (ref != null && !refs.contains(ref)) {
+                        refs.add(ref);
+                    }
+                }
+                var blockIndices = new TreeSet<>(ordered);
+                if (slot >= 0) {
+                    blockIndices.add(slot);
+                }
+                var ownedBlocks = blockIndices.stream().map(nodes::owningBlock).filter(index -> index >= 0)
+                        .collect(Collectors.toCollection(TreeSet::new));
+                logMergedTableRows(ownedBlocks);
+                covered.addAll(ownedBlocks);
+                int primaryBlock = nodes.owningBlock(selection.primary());
+                RawBlock primarySource = nodes.block(selection.primary());
+                String original = ownedBlocks.stream().map(nodes::block).filter(java.util.Objects::nonNull)
+                        .map(RawBlock::text).distinct().collect(Collectors.joining("\n"));
                 String metrics = rules.sourcedMetrics(original, candidate.path("specification").asText("").strip());
-                String reason = invalid ? "模型引用缺失或无法定位，请核对原文" : "模型抽取，需核对原文及适用条件";
-                requirements.add(new ExtractedRequirement(requirements.size(), primary == null ? -1 : primary.index(),
-                        primary == null ? "" : primary.sectionPath(), candidate.path("customerClauseNo").asText(""),
-                        candidate.path("title").asText(""), 1, null, original, requirement,
-                        metrics, null, null, reason, refs));
+                String reason = selection.invalid() ? "模型引用缺失或无法定位，请核对原文" : "模型抽取，需核对原文及适用条件";
+                requirements.add(new ExtractedRequirement(requirements.size(), primaryBlock,
+                        primarySource == null || primarySource.sectionPath() == null ? "" : primarySource.sectionPath(),
+                        candidate.path("customerClauseNo").asText(""), candidate.path("title").asText(""), 1, null,
+                        original, requirement, metrics, null, null, reason, refs));
             }
+        }
+
+        /**
+         * 解析 primarySourceId / supportingSourceIds / answerSlotId，并兼容旧的 sourceRefs 数组。
+         * 返回 null 表示主来源不在本批（该条款由包含它的批次产出）；主定位 -1 表示编号全部无法定位，
+         * 调用方保留条款并标记需核对。
+         */
+        private Selection select(JsonNode candidate, Set<Integer> visible, Set<Integer> primarySources) {
+            boolean invalid = !candidate.path("sourceRefs").isArray() && !candidate.path("primarySourceId").isTextual();
+            int primary = sourceIndex(candidate.path("primarySourceId"));
+            if (primary < 0) {
+                primary = sourceIndex(candidate.path("sourceRefs").path(0));
+            }
+            var supporting = sourceIds(candidate.path("supportingSourceIds"));
+            if (supporting.isEmpty()) {
+                var legacy = sourceIds(candidate.path("sourceRefs"));
+                if (!legacy.isEmpty()) {
+                    supporting = new ArrayList<>(legacy.subList(1, legacy.size()));
+                }
+            }
+            int slot = sourceIndex(candidate.path("answerSlotId"));
+            if (primary >= 0 && !resolvable(primary, visible)) {
+                primary = -1;
+                invalid = true;
+            }
+            var valid = new ArrayList<Integer>();
+            for (int id : supporting) {
+                if (id == primary) { continue; }
+                if (resolvable(id, visible)) {
+                    valid.add(id);
+                } else {
+                    invalid = true;
+                }
+            }
+            if (slot >= 0 && !resolvable(slot, visible)) {
+                slot = -1;
+            }
+            if (primary < 0 && !valid.isEmpty()) {
+                primary = valid.remove(0);
+            }
+            if (primary < 0) {
+                // 没有任何可定位编号：返回空主定位，由调用方保留条款并标记需核对。
+                return new Selection(-1, List.of(), slot, true);
+            }
+            // 表头只是列标签，不能作为主定位：模型把表头当主来源时，改用同一批里的数据来源。
+            if (tableHeaders.contains(nodes.owningBlock(primary))) {
+                int promoted = -1;
+                for (int id : valid) {
+                    if (!tableHeaders.contains(nodes.owningBlock(id))) {
+                        promoted = id;
+                        break;
+                    }
+                }
+                if (promoted < 0) {
+                    invalid = true;
+                } else {
+                    valid.remove(Integer.valueOf(promoted));
+                    valid.add(primary);
+                    primary = promoted;
+                }
+            }
+            if (!primarySources.contains(nodes.owningBlock(primary))) {
+                return null;
+            }
+            return new Selection(primary, List.copyOf(valid), slot, invalid);
+        }
+
+        /** 编号必须同时出现在本批可见集合、全文可用来源与查表索引中，才算可以定位。 */
+        private boolean resolvable(int id, Set<Integer> visible) {
+            return id >= 0 && visible.contains(id) && content.availableSources().contains(id) && nodes.contains(id);
+        }
+
+        private int supportingPriority(int id) {
+            int block = nodes.owningBlock(id);
+            if (tableHeaders.contains(block)) {
+                return 3;
+            }
+            RawBlock source = nodes.block(id);
+            return source == null ? 2 : sourcePriority(source);
         }
 
         boolean isEmpty() {
             return requirements.isEmpty();
+        }
+
+        boolean isCellNode(int id) {
+            SourceNode node = nodes.node(id);
+            return node != null && node.isTableCell();
         }
 
         void failed(String firstSource, String reason) {
@@ -376,7 +491,14 @@ public class WordMarkdownExtractor {
                 // 置顶保证在 message 截断（前 8 条）内仍能看到批次总数与失败数。
                 issues.add(0, "模型分批解析共 " + batches.size() + " 批，其中 " + failedBatches + " 批失败");
             }
-            long missing = content.availableSources().stream().filter(index -> !covered.contains(index)).count();
+            // 单元格编号是应答槽位候选，不要求条款「交代」，统计覆盖度时排除。
+            long missing = content.availableSources().stream()
+                    .filter(index -> !covered.contains(index))
+                    .filter(index -> {
+                        SourceNode node = nodes.node(index);
+                        return node == null || !node.isTableCell();
+                    })
+                    .count();
             if (missing > 0) {
                 issues.add("模型未交代 " + missing + " 处 Word 来源，请核对是否遗漏条款");
             }
@@ -384,10 +506,11 @@ public class WordMarkdownExtractor {
         }
 
         /** 同一表格的多行被并进一条条款时留痕，用于核查提示词的逐行约束是否生效。 */
-        private void logMergedTableRows(Set<Integer> sourceIndices) {
-            var rowsByTable = sourceIndices.stream()
+        private void logMergedTableRows(Set<Integer> blockIndices) {
+            var rowsByTable = blockIndices.stream()
                     .filter(index -> !tableHeaders.contains(index))
-                    .map(blocks::get)
+                    .map(nodes::block)
+                    .filter(java.util.Objects::nonNull)
                     .filter(RawBlock::isTable)
                     .map(block -> tableKey(block.anchor()))
                     .filter(key -> !key.isEmpty())
@@ -409,6 +532,21 @@ public class WordMarkdownExtractor {
     private static int sourceIndex(JsonNode value) {
         var matcher = SOURCE_ID.matcher(value.asText(""));
         return matcher.matches() ? Integer.parseInt(matcher.group(1)) : -1;
+    }
+
+    /** 收集一个 [S编号] 数组里的全部合法编号，顺序保留。 */
+    private static List<Integer> sourceIds(JsonNode array) {
+        var result = new ArrayList<Integer>();
+        if (array == null || !array.isArray()) {
+            return result;
+        }
+        for (JsonNode value : array) {
+            int index = sourceIndex(value);
+            if (index >= 0 && !result.contains(index)) {
+                result.add(index);
+            }
+        }
+        return result;
     }
 
     private static int sourcePriority(RawBlock block) {

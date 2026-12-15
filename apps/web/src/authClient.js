@@ -74,13 +74,13 @@ async function request(path, options = {}) {
   } catch(error) {
     console.error('连接 RFQ 后端失败', error);
     if(error.name==='AbortError') { throw error; }
-    throw new Error('无法连接后端服务，请确认 48083 端口的服务已启动');
+    throw new Error('无法连接后端服务，请确认 48084 端口的服务已启动');
   }
   if (binary && response.ok) {
     const disposition = response.headers.get('Content-Disposition') || '';
     const name = /(?:^|;\s*)filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
     if (!name) { throw new Error('后端未返回导出文件，请刷新后重试'); }
-    return { filename: decodeURIComponent(name), blob: await response.blob() };
+    return { filename: decodeURIComponent(name), blob: await response.blob(), headers: response.headers };
   }
   const payload = await response.json().catch(() => { console.error('解析 RFQ 接口响应失败'); return ({}); });
   if (!response.ok || payload.code !== 0) {
