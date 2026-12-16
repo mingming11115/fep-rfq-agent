@@ -81,7 +81,9 @@ public final class WordAnswerWriter {
             Note note = activeNotes.get(index);
             relax(target.row());
             if (note.conclusion() == null || note.conclusion().isBlank()) {
-                appendLegacyAnswer(target, note);
+                // 单选被清空/改为待确认：就地清掉上一次回填的应答，不写新值。
+                // 计入 filledText 使 revision 递增，前端才会重载清空后的文档。
+                if (clearAnswerAtTarget(document, target)) { filledText++; }
                 continue;
             }
             if (target.row() == null) {
@@ -385,47 +387,103 @@ public final class WordAnswerWriter {
      * 再写入当前结论。这样结论或备注变化时能就地改掉旧行，也不会重复追加。
      * 覆盖同段软换行尾行、回车拆出的紧邻独立段落，以及用户手打的纯结论行。
      */
+    /** 就地清除指定 target 上已有的应答（正文段落或表格结论列），返回是否真的改动。 */
+    private static boolean clearAnswerAtTarget(XWPFDocument document, Target target) {
+        if (target.row() == null) {
+            String before = target.paragraph().getCTP().xmlText();
+            clearExistingBodyAnswer(target.paragraph());
+            return !before.equals(target.paragraph().getCTP().xmlText());
+        }
+        XWPFTable table = target.row().getTable();
+        int tableIndex = tableIndex(document, table);
+        int rowIndex = table.getRows().indexOf(target.row());
+        WordTableGrid grid = WordTableGrid.from(table);
+        TableExportPlan plan = WordExportPlanner.fallbackFor(tableIndex, table);
+        String before = rowText(target.row());
+        clearPlannedAnswer(target, plan, grid, rowIndex);
+        return !before.equals(rowText(target.row()));
+    }
+
+    private static String rowText(XWPFTableRow row) {
+        var cells = WordSourceBody.cells(row);
+        StringBuilder text = new StringBuilder();
+        for (XWPFTableCell cell : cells) { text.append(cell.getText()).append('\u0001'); }
+        return text.toString();
+    }
+
+    /** 表格行：按计划清掉结论列与备注列里上次写入的值（勾选取消、下拉归位、文字清空）。 */
+    private static void clearPlannedAnswer(Target target, TableExportPlan plan, WordTableGrid grid, int rowIndex) {
+        List<WordTableGrid.Slot> logical = grid.row(rowIndex);
+        if (logical.isEmpty()) { return; }
+        Set<Integer> answerCols = new HashSet<>();
+        if ("independent_checkbox_cols".equals(plan.strategy())) {
+            answerCols.addAll(plan.checkboxCols().values());
+        } else if (plan.conclusionCol() >= 0) {
+            answerCols.add(plan.conclusionCol());
+        }
+        if (plan.remarkCol() >= 0) { answerCols.add(plan.remarkCol()); }
+        for (int column : answerCols) {
+            if (column < 0 || column >= logical.size()) { continue; }
+            XWPFTableCell cell = logical.get(column).cell();
+            var xml = parse(cell.getCTTc().xmlText());
+            List<Element> checks = checkboxes(xml.getDocumentElement());
+            List<Element> dropdowns = dropdowns(xml.getDocumentElement());
+            if (!checks.isEmpty()) {
+                for (Element check : checks) { setCheckbox(check, false); }
+                replace(xml, cell.getCTTc());
+            } else if (!dropdowns.isEmpty()) {
+                // 下拉没有"空选项"原文，清空显示文本并恢复占位提示。
+                restoreDropdownPlaceholder(dropdowns.get(0));
+                replace(xml, cell.getCTTc());
+            } else {
+                setCellText(cell, "");
+            }
+        }
+    }
+
     private static void clearExistingBodyAnswer(XWPFParagraph paragraph) {
-        clearTrailingAnswerRuns(paragraph);
-        clearNextAnswerParagraph(paragraph);
+        // 循环清理：连续切换结论时可能叠加多行应答，直到没有可清的为止。
+        while (clearTrailingAnswerRuns(paragraph) || clearNextAnswerParagraph(paragraph)) { /* repeat */ }
     }
 
-    /** 删除段落末尾"软换行 + 应答行"对应的 run，保留前面的条款原文。 */
-    private static void clearTrailingAnswerRuns(XWPFParagraph paragraph) {
+    /** 删除段落末尾"软换行 + 应答行"对应的 run，保留前面的条款原文；返回是否删除。 */
+    private static boolean clearTrailingAnswerRuns(XWPFParagraph paragraph) {
         var runs = paragraph.getRuns();
-        int lastText = -1;
-        for (int index = runs.size() - 1; index >= 0; index--) {
-            String value = runs.get(index).text();
-            if (value != null && !value.isBlank()) { lastText = index; break; }
-        }
-        if (lastText < 0 || !isAnswerLine(runs.get(lastText).text())) { return; }
+        // WordCraft 重存文档时会把一行应答拆成多个 run。只看最后一个 run 的文本会漏掉
+        // "[应答：" + "Comply" + "]" 这类拆行，于是切换结论时旧行清不掉、新行不断追加。
+        // 以最后一个 <w:br/> 为界，把后面的文本拼起来判断整行是否为应答。
         int breakRun = -1;
-        for (int index = lastText - 1; index >= 0; index--) {
+        for (int index = runs.size() - 1; index >= 0; index--) {
             if (runs.get(index).getCTR().sizeOfBrArray() > 0) { breakRun = index; break; }
-            String value = runs.get(index).text();
-            if (value != null && !value.isBlank()) { return; }
         }
-        if (breakRun < 0) { return; }
+        if (breakRun < 0) { return false; }
+        StringBuilder trailing = new StringBuilder();
+        for (int index = breakRun + 1; index < runs.size(); index++) {
+            String value = runs.get(index).text();
+            if (value != null) { trailing.append(value); }
+        }
+        if (!isAnswerLine(trailing.toString())) { return false; }
         for (int index = runs.size() - 1; index >= breakRun; index--) { paragraph.removeRun(index); }
+        return true;
     }
 
-    /** 紧邻的独立段落若整行是应答，删除该段落，避免回车拆段后残留旧应答。 */
-    private static void clearNextAnswerParagraph(XWPFParagraph paragraph) {
+    /** 紧邻的独立段落若整行是应答，删除该段落，避免回车拆段后残留旧应答；返回是否删除。 */
+    private static boolean clearNextAnswerParagraph(XWPFParagraph paragraph) {
         var paragraphs = paragraph.getBody().getParagraphs();
         int index = -1;
         for (int position = 0; position < paragraphs.size(); position++) {
             if (paragraphs.get(position).getCTP() == paragraph.getCTP()) { index = position; break; }
         }
-        if (index < 0 || index + 1 >= paragraphs.size()) { return; }
+        if (index < 0 || index + 1 >= paragraphs.size()) { return false; }
         XWPFParagraph next = paragraphs.get(index + 1);
-        if (!isAnswerLine(next.getText())) { return; }
+        if (!isAnswerLine(next.getText())) { return false; }
         var body = paragraph.getBody();
         if (body instanceof XWPFDocument document) {
             var elements = document.getBodyElements();
             for (int position = 0; position < elements.size(); position++) {
                 if (elements.get(position) instanceof XWPFParagraph item && item.getCTP() == next.getCTP()) {
                     document.removeBodyElement(position);
-                    return;
+                    return true;
                 }
             }
         } else if (body instanceof XWPFTableCell cell) {
@@ -433,10 +491,11 @@ public final class WordAnswerWriter {
             for (int position = 0; position < cellParagraphs.size(); position++) {
                 if (cellParagraphs.get(position).getCTP() == next.getCTP()) {
                     cell.removeParagraph(position);
-                    return;
+                    return true;
                 }
             }
         }
+        return false;
     }
 
     /** 整行是否为应答：系统标记 [应答：...]，或纯结论词（含用户手打）。 */
@@ -579,6 +638,14 @@ public final class WordAnswerWriter {
         setDropdown(control, selected);
     }
 
+    /** 清空结论下拉：抹掉显示文字（控件显示为空即回到未选/占位态），不触碰列表项定义。 */
+    private static void restoreDropdownPlaceholder(Element control) {
+        Element content = child(control, "sdtContent");
+        if (content == null) { return; }
+        var texts = descendants(content, "t");
+        for (Element text : texts) { setText(text, ""); }
+    }
+
     private static boolean matchesConclusion(String label, String value) {
         String text = normalize(label);
         return switch (value) {
@@ -591,6 +658,192 @@ public final class WordAnswerWriter {
 
     private static String conclusion(Note note) {
         return note.conclusion() == null || note.conclusion().isBlank() ? "Comply" : note.conclusion();
+    }
+
+    /** 从已回填的批阅稿中读回每条条款当前应答，用于刷新/重进入后右侧回显（含尚未落库的历史应答）。 */
+    public record ReadBack(String conclusion, String remark) {}
+
+    private static final List<String> READ_CONCLUSIONS = List.of("Comply", "有条件 Comply", "不满足", "不适用");
+
+    public static Map<String, ReadBack> readAnswers(XWPFDocument document, Map<String, Note> notes) {
+        var answers = new LinkedHashMap<String, ReadBack>();
+        for (var entry : notes.entrySet()) {
+            try {
+                Target target = resolveBestEffort(document, entry.getValue());
+                if (target == null) { continue; }
+                ReadBack answer = target.row() == null ? readBodyParagraph(target.paragraph()) : readTableRow(document, target);
+                if (answer != null && answer.conclusion() != null && !answer.conclusion().isBlank()) {
+                    answers.put(entry.getKey(), answer);
+                }
+            } catch (RuntimeException ignored) { /* 单条读回失败不阻塞其余条款 */ }
+        }
+        return answers;
+    }
+
+    private static ReadBack readBodyParagraph(XWPFParagraph paragraph) {
+        var xml = parse(paragraph.getCTP().xmlText());
+        var root = xml.getDocumentElement();
+        var checks = checkboxes(root);
+        if (checks.size() > 1) {
+            for (Element check : checks) {
+                if (isChecked(check)) {
+                    String conclusion = conclusionFromLabel(label(check), null);
+                    return conclusion == null ? null : new ReadBack(conclusion, "");
+                }
+            }
+            return null;
+        }
+        var dropdowns = dropdowns(root);
+        if (!dropdowns.isEmpty()) {
+            String selected = controlText(dropdowns.get(0)).strip();
+            if (!selected.isEmpty()) {
+                String conclusion = conclusionFromLabel(selected, null);
+                return conclusion == null ? null : new ReadBack(conclusion, "");
+            }
+        }
+        String text = paragraph.getText();
+        if (text == null) { return null; }
+        String[] lines = text.split("\\R");
+        for (int index = lines.length - 1; index >= 0; index--) {
+            ReadBack parsed = parseAnswerLine(lines[index]);
+            if (parsed != null) { return parsed; }
+        }
+        return null;
+    }
+
+    private static ReadBack parseAnswerLine(String value) {
+        String line = value == null ? "" : value.strip();
+        if (line.isEmpty()) { return null; }
+        if (line.startsWith("[应答：") && line.endsWith("]")) {
+            String inner = line.substring("[应答：".length(), line.length() - 1).strip();
+            if (inner.isEmpty()) { return null; }
+            int split = inner.indexOf('：');
+            String conclusion = split < 0 ? inner : inner.substring(0, split).strip();
+            String remark = split < 0 ? "" : inner.substring(split + 1).strip();
+            return new ReadBack(conclusion, remark);
+        }
+        // 只认系统写入的应答标记。原文条款里单独一行的 "Comply" 等结论词不是应答，
+        // 误读会让右侧预填一个用户没选过的结论，再点同值单选时不会触发 onChange、左侧也看不到回填。
+        return null;
+    }
+
+    private static ReadBack readTableRow(XWPFDocument document, Target target) {
+        XWPFTable table = target.row().getTable();
+        int tableIndex = tableIndex(document, table);
+        if (tableIndex < 0) { return null; }
+        int rowIndex = table.getRows().indexOf(target.row());
+        if (rowIndex < 0) { return null; }
+        TableExportPlan plan = WordExportPlanner.fallbackFor(tableIndex, table);
+        if (!plan.usableForDirectWrite()) { return null; }
+        WordTableGrid grid = WordTableGrid.from(table);
+        List<WordTableGrid.Slot> logical = grid.row(rowIndex);
+        if (logical.isEmpty()) { return null; }
+        String remark = plan.remarkCol() >= 0 && plan.remarkCol() < logical.size()
+                ? logical.get(plan.remarkCol()).cell().getText().strip() : "";
+        if ("independent_checkbox_cols".equals(plan.strategy())) {
+            for (var entry : plan.checkboxCols().entrySet()) {
+                Integer column = entry.getValue();
+                if (column == null || column < 0 || column >= logical.size()) { continue; }
+                if (cellChecked(logical.get(column).cell())) { return new ReadBack(entry.getKey(), remark); }
+            }
+            return null;
+        }
+        int column = plan.conclusionCol();
+        if (column < 0 || column >= logical.size()) { return null; }
+        XWPFTableCell conclusionCell = logical.get(column).cell();
+        var xml = parse(conclusionCell.getCTTc().xmlText());
+        var root = xml.getDocumentElement();
+        var checks = checkboxes(root);
+        if (checks.size() > 1) {
+            for (Element check : checks) {
+                if (isChecked(check)) {
+                    String conclusion = conclusionFromLabel(label(check), plan);
+                    return conclusion == null ? null : new ReadBack(conclusion, remark);
+                }
+            }
+            return null;
+        }
+        var dropdowns = dropdowns(root);
+        if (!dropdowns.isEmpty()) {
+            String selected = controlText(dropdowns.get(0)).strip();
+            String conclusion = conclusionFromLabel(selected, plan);
+            return conclusion == null ? null : new ReadBack(conclusion, remark);
+        }
+        String text = conclusionCell.getText() == null ? "" : conclusionCell.getText().strip();
+        if (text.isEmpty()) { return null; }
+        String extra = remark;
+        if (extra.isEmpty()) {
+            int split = text.indexOf('：');
+            if (split >= 0) {
+                extra = text.substring(split + 1).strip();
+                text = text.substring(0, split).strip();
+            }
+        }
+        String conclusion = conclusionFromLabel(text, plan);
+        return conclusion == null ? null : new ReadBack(conclusion, extra);
+    }
+
+    private static String conclusionFromLabel(String text, TableExportPlan plan) {
+        String value = text == null ? "" : text.strip();
+        if (value.isEmpty()) { return null; }
+        String norm = normalize(value);
+        if (plan != null && plan.valueMap() != null) {
+            for (var entry : plan.valueMap().entrySet()) {
+                String mapped = normalize(entry.getValue());
+                if (mapped.isEmpty()) { continue; }
+                if (norm.equals(mapped) || (mapped.length() >= 4 && norm.contains(mapped))) { return entry.getKey(); }
+            }
+        }
+        if (NOT_APPLICABLE.matcher(value).find() || norm.equals("na") || norm.equals("n/a")) { return "不适用"; }
+        if (NOT_COMPLY.matcher(norm).matches() || norm.equals("notcomply") || norm.equals("noncompliant")) { return "不满足"; }
+        if (PARTIAL.matcher(value).find() || norm.equals("partialcomply") || norm.equals("有条件comply")) { return "有条件 Comply"; }
+        if (COMPLY.matcher(norm).matches()) { return "Comply"; }
+        for (String candidate : READ_CONCLUSIONS) {
+            if (matchesConclusion(value, candidate)) { return candidate; }
+        }
+        return null;
+    }
+
+    private static boolean cellChecked(XWPFTableCell cell) {
+        var xml = parse(cell.getCTTc().xmlText());
+        var checks = checkboxes(xml.getDocumentElement());
+        if (!checks.isEmpty()) {
+            for (Element check : checks) {
+                if (isChecked(check)) { return true; }
+            }
+            return false;
+        }
+        String text = cell.getText() == null ? "" : cell.getText();
+        return text.contains("☑") || text.contains("☒") || text.contains("■") || text.contains("✓") || text.contains("✔");
+    }
+
+    private static boolean isChecked(Element control) {
+        Element properties = child(control, "sdtPr");
+        Element box = properties == null ? null : child(properties, "checkbox");
+        if (box == null && properties != null) { box = descendant(properties, "checkBox"); }
+        if (box != null) {
+            Element state = child(box, "checked");
+            if (state != null) {
+                String value = attribute(state, "val");
+                if (!value.isBlank()) {
+                    return !Set.of("0", "false", "off").contains(value.toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        Element content = child(control, "sdtContent");
+        if (content == null) { return false; }
+        var text = new StringBuilder();
+        appendText(content, text);
+        String value = text.toString();
+        return value.contains("☑") || value.contains("☒") || value.contains("■") || value.contains("✓") || value.contains("✔");
+    }
+
+    private static String controlText(Element control) {
+        Element content = child(control, "sdtContent");
+        if (content == null) { return ""; }
+        var text = new StringBuilder();
+        appendText(content, text);
+        return text.toString();
     }
 
     private static String displayConclusion(Note note) {

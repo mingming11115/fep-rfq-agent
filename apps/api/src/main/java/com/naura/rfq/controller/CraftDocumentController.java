@@ -121,6 +121,26 @@ public class CraftDocumentController {
 
     public record SyncAnswerItem(String anchor, String quote, String conclusion, String remark, boolean indexedWordSource) {}
     public record SyncAnswersRequest(List<SyncAnswerItem> answers) {}
+    public record ReadAnswerItem(String id, String anchor, String quote) {}
+    public record ReadAnswersRequest(List<ReadAnswerItem> items) {}
+
+    @PostMapping("/documents/{id}/read-answers")
+    public ResponseEntity<?> readAnswers(@PathVariable String id,
+                                         @RequestHeader(value = "X-Craft-Access", required = false) String access,
+                                         @RequestBody(required = false) ReadAnswersRequest body) throws IOException {
+        try {
+            store.authorize(id, access);
+            List<OfficeDocumentService.AnswerQuery> items = body == null || body.items() == null ? List.of()
+                    : body.items().stream().filter(item -> item != null)
+                            .map(item -> new OfficeDocumentService.AnswerQuery(item.id(), item.anchor(), item.quote()))
+                            .toList();
+            return ResponseEntity.ok().header("Cache-Control", "no-store")
+                    .body(ApiResponse.success(service.readCraftAnswers(id, access, items)));
+        } catch (Exception exception) {
+            log.error("Request failed in readAnswers", exception);
+            throw exception;
+        }
+    }
 
     @PostMapping("/documents/{id}/sync-answers")
     public ResponseEntity<?> syncAnswers(@PathVariable String id,
@@ -130,15 +150,19 @@ public class CraftDocumentController {
             store.authorize(id, access);
             List<SyncAnswerItem> items = body == null || body.answers() == null ? List.of() : body.answers();
             List<AnnotatedOriginal.Note> notes = items.stream()
-                    .filter(item -> item != null && item.conclusion() != null && !item.conclusion().isBlank())
+                    // 单选语义：结论被清空/改为待确认时也要保留这条 note（带锚点），让后端清掉上一次回填的应答；
+                    // 只丢弃既无锚点又无结论的无效行。
+                    .filter(item -> item != null && ((item.conclusion() != null && !item.conclusion().isBlank())
+                            || (item.anchor() != null && !item.anchor().isBlank())))
                     .map(item -> {
+                        String conclusion = item.conclusion() == null ? "" : item.conclusion().strip();
                         String remark = item.remark() == null ? "" : item.remark().strip();
-                        String text = remark.isEmpty() ? item.conclusion() : item.conclusion() + "：" + remark;
+                        String text = remark.isEmpty() ? conclusion : conclusion + "：" + remark;
                         return new AnnotatedOriginal.Note(
                                 item.anchor() == null ? "" : item.anchor(),
                                 item.quote() == null ? "" : item.quote(),
                                 text,
-                                item.conclusion(),
+                                conclusion,
                                 remark,
                                 item.indexedWordSource());
                     }).toList();

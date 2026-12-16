@@ -170,6 +170,8 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   const [cardBusy, setCardBusy] = useState(false);
   const cardRef = useRef(null), cardBusyRef = useRef(false), aliveRef = useRef(true), cardAnimation = useRef(null);
   const cardTitleRef = useRef(null), editorHandleRef = useRef(null);
+  // 最近一次回填到左侧 Word 的结论/备注，按条款 ID 缓存。点左侧原文回显时用它补齐未保存进 requirements 的应答。
+  const wordAnswersRef = useRef(new Map());
   useContentTransition(detailSideRef, detailTab, { kind:'tab',position:['response','activity'].indexOf(detailTab) });
   useContentTransition(cardTitleRef, active?.id, { kind: 'clause-title', enabled: !cardBusy });
   useEffect(() => { cardRef.current?.querySelector('.response-editor-body')?.scrollTo({ top: 0 }); }, [active?.id]);
@@ -274,22 +276,62 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     const ids = new Set(directoryRows.filter(canBatchConfirmRow).map(row => row.id));
     setSelected(previous => checked ? [...new Set([...previous, ...ids])] : previous.filter(id => !ids.has(id)));
   }
-  function hydrate(row) { if (!row) { return; } prefilledRun.current = null; setActiveId(row.id); setForm(toForm(row)); baseline.current = { id: row.id, version: row.version, status: row.status }; clearDirty(); setRightTab(row.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(row.matchLevel) ? 'capability' : 'standard'); setCandidateIndex(0); setShowMore(false); setError(''); setQueueDone(false); setReviewForm(null); reviewFormRef.current = null; setInlineReviewId(null); setInlineReviewAction(null); }
+  function formWithWordAnswer(row) {
+    const base = toForm(row);
+    // 右侧已保存的结论优先；否则用最近一次回填到 Word 的结论回显，避免结论框空白。
+    const synced = wordAnswersRef.current.get(row.id);
+    if (!base.conclusion && synced && RESPONSE_CONCLUSIONS.includes(synced.conclusion)) {
+      return { ...base, conclusion: synced.conclusion, draft: base.draft || synced.remark || '' };
+    }
+    return base;
+  }
+  function hydrate(row) { if (!row) { return; } prefilledRun.current = null; setActiveId(row.id); setForm(formWithWordAnswer(row)); baseline.current = { id: row.id, version: row.version, status: row.status }; clearDirty(); setRightTab(row.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(row.matchLevel) ? 'capability' : 'standard'); setCandidateIndex(0); setShowMore(false); setError(''); setQueueDone(false); setReviewForm(null); reviewFormRef.current = null; setInlineReviewId(null); setInlineReviewAction(null); }
   function edit(field, value) { if (!canEdit || cardBusyRef.current) { return; } setForm((old) => ({ ...old, [field]: value })); dirtyRef.current = true; setDirty(true); }
   function syncAnswersToWord(overrideId, overridePatch) {
     const handle = editorHandleRef.current;
     if (!handle?.syncAnswers || !activeFile) { return; }
-    const answers = paneRows.map(row => {
+    // 单选切换只同步当前操作的那一条。若把其它条款也带上，它们的空结论会触发后端
+    // 把这些条款在 Word 里的旧应答一并清掉——用户要的是只改当前选中的部分。
+    const rows = overrideId ? paneRows.filter(row => row.id === overrideId) : paneRows;
+    const answers = rows.map(row => {
       const patched = row.id === overrideId ? { ...row, ...overridePatch } : row;
       const conclusion = patched.conclusion || '';
-      if (!conclusion || conclusion === '待确认') { return null; }
       const primaryRef = Array.isArray(row.sourceRefs) && row.sourceRefs.length ? row.sourceRefs[0] : null;
       const anchor = primaryRef?.anchor || row.sourceAnchor || '';
+      // 单选语义：结论被清空/改待确认时也要发给后端，才能清掉正文里上一次写入的应答行。
+      // 只跳过既没有定位锚点、也没有任何结论可写/可清的行。
+      if (!anchor && !conclusion) { return null; }
       const quote = primaryRef?.quote || row.originalText || row.original || row.description || '';
       const remark = singleLineReply(patched.draft ?? patched.answer ?? '');
-      return { anchor, quote, conclusion, remark, indexedWordSource: Boolean(primaryRef?.anchor) };
+      return { anchor, quote, conclusion, remark, indexedWordSource: Boolean(primaryRef?.anchor), id: row.id };
     }).filter(Boolean);
-    if (answers.length) { void handle.syncAnswers(answers); }
+    if (answers.length) {
+      // 只有真正写进批阅稿后才更新回显缓存。写失败/被合并到下一次同步时不要提前记住，
+      // 否则右侧会预填一个左侧文档里并不存在的结论，再点同值单选不会触发任何写入。
+      const payload = answers.map(({ id, ...item }) => item);
+      void Promise.resolve(handle.syncAnswers(payload)).then(meta => {
+        if (!meta) { return; }
+        for (const item of answers) {
+          if (item.anchor) { wordAnswersRef.current.set(item.id, { conclusion: item.conclusion, remark: item.remark }); }
+        }
+      });
+    }
+  }
+  // 读取左侧 Word 批阅稿里已写入的应答，补齐未落库/历史数据在右侧的回显。
+  function applyReadWordAnswers(answers) {
+    if (!Array.isArray(answers) || !answers.length) { return; }
+    let filledActive = false;
+    for (const item of answers) {
+      if (!item?.id || !RESPONSE_CONCLUSIONS.includes(item.conclusion)) { continue; }
+      const row = requirementsRef.current.find(r => r.id === item.id);
+      if (!row || toForm(row).conclusion) { continue; }
+      wordAnswersRef.current.set(item.id, { conclusion: item.conclusion, remark: item.remark || '' });
+      if (item.id === activeId) { filledActive = true; }
+    }
+    if (filledActive && !dirtyRef.current && baseline.current.id === activeId) {
+      const synced = wordAnswersRef.current.get(activeId);
+      if (synced) { setForm(old => old.conclusion ? old : { ...old, conclusion: synced.conclusion, draft: old.draft || synced.remark || '' }); }
+    }
   }
   function requestTransition(next) { if (cardBusyRef.current) { return false; } return guardCardNavigation({ dirty: false, onBlock: action => action(), previous: issueGuardRef.current }, next); }
   function guardedDetail(next, sourceRow) {
@@ -468,7 +510,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     return true;
   }
   useEffect(() => { localStorage.setItem(`rfq.response.events.${project.id}`, JSON.stringify(activities)); }, [activities, project.id]);
-  useEffect(() => { if (!dirtyRef.current && active) { setForm(toForm(active)); baseline.current = { id: active.id, version: active.version, status: active.status }; } }, [active?.id, active?.version, active?.status, dirty]);
+  useEffect(() => { if (!dirtyRef.current && active) { setForm(formWithWordAnswer(active)); baseline.current = { id: active.id, version: active.version, status: active.status }; } }, [active?.id, active?.version, active?.status, dirty]);
   useEffect(() => { setPage(1); }, [query, status, section, owner, special]);
   useEffect(() => { const index = requirements.findIndex((row) => row.id === focusedRequirementId); if (index >= 0) {setPage(Math.floor(index / 6) + 1);if(focusedRequirementId!==activeId){revealCard(requirements[index]);hydrate(requirements[index]);}} }, [focusedRequirementId]);
   useEffect(() => { setPage((old) => Math.min(old, Math.max(1, Math.ceil(filtered.length / 6)))); }, [filtered.length]);
@@ -815,7 +857,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     <div className="response-workbench detail-layout rfq-splitter-layout" ref={detailLayoutRef}><Splitter style={{height:narrowWorkbench?1100:'100%'}} className="rfq-workbench-splitter" layout={narrowWorkbench?'vertical':'horizontal'} onResize={sizes=>{const total=sizes.reduce((sum,size)=>sum+size,0);if(total) { setPaneShare(sizes[0]/total*100); }}}>
       <Splitter.Panel size={paneShare+'%'} min={narrowWorkbench?280:320}><div className="detail-document-column">
 
-        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onDirectAddSelection={directSelectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,confirmed:confirmedLocked,canConfirm:Boolean(canConfirm&&!openReview&&!active.pendingReviewProposal),canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })}/>
+        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onDirectAddSelection={directSelectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,confirmed:confirmedLocked,canConfirm:Boolean(canConfirm&&!openReview&&!active.pendingReviewProposal),canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })} onReadAnswers={applyReadWordAnswers}/>
       </div></Splitter.Panel>
       <Splitter.Panel size={(100-paneShare)+'%'} min={narrowWorkbench?360:380}><div className="response-processing detail-business">{detailTabs}<div className="detail-side-content" ref={detailSideRef}>
 

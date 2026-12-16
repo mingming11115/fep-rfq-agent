@@ -188,6 +188,27 @@ class WordAnswerWriterAdvancedTest {
     }
 
     @Test
+    void splitAnswerRunsAreReplacedInsteadOfAppended() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            // WordCraft 重存会把一行应答拆成多个 run。
+            paragraph.createRun().setText("[应答：");
+            paragraph.createRun().setText("Comply");
+            paragraph.createRun().setText("]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
     void bodyClauseWithoutExistingAnswerStillGetsAnswerLineAppended() throws Exception {
         byte[] original;
         try (var document = document()) {
@@ -235,6 +256,100 @@ class WordAnswerWriterAdvancedTest {
         try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(twice))) {
             assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
                     .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void emptyConclusionClearsExistingBodyAnswerWithoutAppending() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            paragraph.createRun().setText("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "", "", "", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。");
+        }
+    }
+
+    @Test
+    void repeatedConclusionSwitchesKeepSingleAnswerLine() throws Exception {
+        byte[] current;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            current = bytes(document);
+        }
+        current = AnnotatedOriginal.wordWithAnswersBestEffort(current,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "不满足", "不满足", "未配置", false))).bytes();
+        current = AnnotatedOriginal.wordWithAnswersBestEffort(current,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "有条件 Comply", "有条件 Comply", "待确认", false))).bytes();
+        current = AnnotatedOriginal.wordWithAnswersBestEffort(current,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "Comply", "Comply", "", false))).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(current))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void readAnswersReadsBackBodyAnswerAndRemarkWithoutStoredResponse() throws Exception {
+        byte[] filled;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            filled = bytes(document);
+        }
+        filled = AnnotatedOriginal.wordWithAnswersBestEffort(filled,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "有条件 Comply", "有条件 Comply", "需现场确认", false))).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(filled))) {
+            var answers = WordAnswerWriter.readAnswers(document, Map.of("R1",
+                    new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "", false)));
+            assertThat(answers).containsKey("R1");
+            assertThat(answers.get("R1").conclusion()).isEqualTo("有条件 Comply");
+            assertThat(answers.get("R1").remark()).isEqualTo("需现场确认");
+        }
+    }
+
+    @Test
+    void readAnswersIgnoresBareConclusionWordsInOriginalText() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            paragraph.createRun().setText("Comply");
+            original = bytes(document);
+        }
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(original))) {
+            var answers = WordAnswerWriter.readAnswers(document, Map.of("R1",
+                    new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "", false)));
+            assertThat(answers).doesNotContainKey("R1");
+        }
+    }
+
+    @Test
+    void readAnswersReadsBackTableCellConclusion() throws Exception {
+        byte[] filled;
+        try (var document = document()) {
+            XWPFTable table = table(document, 2, 2);
+            header(table.getRow(0));
+            text(table.getRow(0).getCell(0), "项目");
+            text(table.getRow(0).getCell(1), "Compliance");
+            text(table.getRow(1).getCell(0), "刻蚀均匀性");
+            text(table.getRow(1).getCell(1), "");
+            filled = bytes(document);
+        }
+        filled = AnnotatedOriginal.wordWithAnswersBestEffort(filled,
+                List.of(new Note("body/0/r1/c0", "刻蚀均匀性", "Comply", "Comply", "", false))).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(filled))) {
+            var answers = WordAnswerWriter.readAnswers(document, Map.of("R2",
+                    new Note("body/0/r1/c0", "刻蚀均匀性", "", false)));
+            assertThat(answers).containsKey("R2");
+            assertThat(answers.get("R2").conclusion()).isEqualTo("Comply");
         }
     }
 

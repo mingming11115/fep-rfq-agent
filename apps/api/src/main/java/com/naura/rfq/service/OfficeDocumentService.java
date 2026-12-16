@@ -116,6 +116,40 @@ public class OfficeDocumentService {
             return out;
         }
     }
+    /** 从当前批阅副本读回已写入的应答，供右侧在刷新/重进入后回显。 */
+    public record AnswerQuery(String id, String anchor, String quote) {}
+
+    public Map<String, Object> readCraftAnswers(String id, String access, List<AnswerQuery> items) throws IOException {
+        synchronized (locks.computeIfAbsent(id, unused -> new Object())) {
+            var doc = store.authorize(id, access);
+            if (!"docx".equals(doc.fileType()) || items == null || items.isEmpty()) {
+                return Map.of("answers", List.of());
+            }
+            Map<String, AnnotatedOriginal.Note> notes = new LinkedHashMap<>();
+            for (var item : items) {
+                if (item == null || item.id() == null || item.id().isBlank()) { continue; }
+                String anchor = item.anchor() == null ? "" : item.anchor().strip();
+                String quote = item.quote() == null ? "" : item.quote().strip();
+                if (anchor.isEmpty() && quote.isEmpty()) { continue; }
+                notes.put(item.id(), new AnnotatedOriginal.Note(anchor, quote, "", false));
+            }
+            if (notes.isEmpty()) { return Map.of("answers", List.of()); }
+            byte[] current = Files.readAllBytes(store.file(doc, false));
+            try (var document = new org.apache.poi.xwpf.usermodel.XWPFDocument(new ByteArrayInputStream(current))) {
+                var found = com.naura.rfq.integration.export.WordAnswerWriter.readAnswers(document, notes);
+                List<Map<String, Object>> answers = new ArrayList<>();
+                for (var entry : found.entrySet()) {
+                    var row = new LinkedHashMap<String, Object>();
+                    row.put("id", entry.getKey());
+                    row.put("conclusion", entry.getValue().conclusion());
+                    row.put("remark", entry.getValue().remark());
+                    answers.add(row);
+                }
+                return Map.of("answers", answers);
+            }
+        }
+    }
+
     public Map<String, Object> metadata(OfficeFileStore.Document d) {
         var out = new LinkedHashMap<String, Object>();
         out.put("id", d.id()); out.put("name", d.name()); out.put("fileType", d.fileType()); out.put("projectId", d.projectId());

@@ -17,7 +17,7 @@ import './craft-source.css';
 const read=key=>{try{return JSON.parse(localStorage.getItem(key)||'null');}catch{ console.error('读取本地文档关联失败'); return null;}};
 const emptyComments=[];
 
-export default function CraftSourcePane({file,source,canManage=false,canEditBody,user,rows=[],selectedAnchor,allComments=emptyComments,people=[],canEditRow=()=>false,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment,activeCommentId,showResponses=true,responsePreview,onQuote,onExtractSelection,onDirectAddSelection,onSelectionBatchAction,onClauseQuickAction,activeClauseMeta,editorHandleRef,onDocumentOutlineChange,toolbar,directory}){
+export default function CraftSourcePane({file,source,canManage=false,canEditBody,user,rows=[],selectedAnchor,allComments=emptyComments,people=[],canEditRow=()=>false,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment,activeCommentId,showResponses=true,responsePreview,onQuote,onExtractSelection,onDirectAddSelection,onSelectionBatchAction,onClauseQuickAction,activeClauseMeta,editorHandleRef,onDocumentOutlineChange,onReadAnswers,toolbar,directory}){
   const effectiveEditBody = canEditBody ?? canManage;
   const bindingKey='fep-rfq-craft-source:'+craftSourceKey(source);
   const [reference,setReference]=useState(()=>file?.craft||read(bindingKey));
@@ -39,7 +39,8 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
   const alive=useRef(true),generation=useRef(0),dirtyRef=useRef(false),pendingSaves=useRef(0),abortLoad=useRef(null),saveWaiters=useRef([]);
   const resolveSaveWaiters=ok=>{saveWaiters.current.splice(0).forEach(done=>done(ok));};
   const blockScope=JSON.stringify([file?.backendDocumentId,file?.lastRunId,file?.status,user?.id]);
-  const latest=useRef();latest.current={rows,sourceBlocks:sourceBlocks?.scope===blockScope?sourceBlocks.blocks:undefined,comments:allComments,people,canEditRow,editDocument:effectiveEditBody,selectedAnchor,activeCommentId,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment};
+  const latest=useRef();latest.current={rows,sourceBlocks:sourceBlocks?.scope===blockScope?sourceBlocks.blocks:undefined,comments:allComments,people,canEditRow,editDocument:effectiveEditBody,selectedAnchor,activeCommentId,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment,onReadAnswers};
+  const readAnswersScope=useRef('');
   const identity=craftSourceKey(source,user?.id);
   function markDirty(){if(!alive.current) { return; } generation.current++;dirtyRef.current=true;setDirty(true);if(window.__rfqOfficeUnsaved?.key===identity) { window.__rfqOfficeUnsaved.dirty=true; }}
   function publish(update){
@@ -100,6 +101,23 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
     }).catch(cause=>{if(current) { console.error('读取 Word 原文定位内容失败', cause); }});
     return()=>{current=false;};
   },[blockScope,meta?.fileType]);
+
+  useEffect(()=>{
+    if(!reference?.id||!meta||meta.fileType!=='docx'||!bytes||!rows?.length) { return; }
+    const scope=JSON.stringify([reference.id,meta.revision]);
+    if(readAnswersScope.current===scope) { return; }
+    readAnswersScope.current=scope;
+    const items=rows.map(row=>{
+      const primaryRef=Array.isArray(row.sourceRefs)&&row.sourceRefs.length?row.sourceRefs[0]:null;
+      const anchor=primaryRef?.anchor||row.sourceAnchor||'';
+      const quote=primaryRef?.quote||row.originalText||row.original||row.description||'';
+      return {id:row.id,anchor,quote};
+    }).filter(item=>item.anchor||item.quote);
+    if(!items.length) { return; }
+    craftRequest(`/documents/${encodeURIComponent(reference.id)}/read-answers`,reference,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})})
+      .then(result=>{if(alive.current&&readAnswersScope.current===scope&&Array.isArray(result?.answers)) { latest.current.onReadAnswers?.(result.answers); }})
+      .catch(cause=>{console.error('读取左侧 Word 已填应答失败', cause);});
+  },[reference?.id,meta?.revision,meta?.fileType,bytes,rows]);
 
   useEffect(()=>{
     if(!bytes||!meta||!reference||!frame.current||!overlay.current||!tools.current) { return; }
