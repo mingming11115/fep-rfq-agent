@@ -209,6 +209,47 @@ class WordAnswerWriterAdvancedTest {
     }
 
     @Test
+    void breakAndAnswerTextMergedInOneRunIsReplacedInsteadOfAppended() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            // WordCraft 重存会把软换行和应答文本合并进同一个 run：<w:r><w:br/><w:t>[应答：Comply]</w:t></w:r>。
+            var merged = paragraph.createRun();
+            merged.addBreak();
+            merged.setText("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
+    void clauseTextAndAnswerMergedInOneRunKeepsClauseText() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            // 用户场景：原文、软换行、应答全在同一个 run 里
+            // <w:r><w:t>原文</w:t><w:br/><w:t>[应答：Comply]</w:t></w:r>
+            var merged = paragraph.createRun();
+            merged.setText("防护门打开时停止危险运动，复位后方可恢复。");
+            merged.addBreak();
+            merged.getCTR().addNewT().setStringValue("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
     void bodyClauseWithoutExistingAnswerStillGetsAnswerLineAppended() throws Exception {
         byte[] original;
         try (var document = document()) {

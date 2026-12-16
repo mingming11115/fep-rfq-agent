@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
+import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
@@ -457,14 +458,80 @@ public final class WordAnswerWriter {
             if (runs.get(index).getCTR().sizeOfBrArray() > 0) { breakRun = index; break; }
         }
         if (breakRun < 0) { return false; }
-        StringBuilder trailing = new StringBuilder();
+        // WordCraft 还会把 <w:br/> 和应答文本合并进同一个 run（<w:r><w:br/><w:t>[应答：…]</w:t></w:r>）。
+        // 此时应答文本在 breakRun 自身里，只从下一个 run 开始拼会漏判，导致旧应答清不掉、新应答追加。
+        // 因此先把 breakRun 中"最后一个 <w:br/> 之后"的文本纳入，再拼后续 run。
+        StringBuilder trailing = new StringBuilder(textAfterLastBreak(runs.get(breakRun)));
         for (int index = breakRun + 1; index < runs.size(); index++) {
             String value = runs.get(index).text();
             if (value != null) { trailing.append(value); }
         }
         if (!isAnswerLine(trailing.toString())) { return false; }
+        XWPFRun breakRunRef = runs.get(breakRun);
+        // 原文也可能与换行、应答合并进同一个 run（<w:r><w:t>原文</w:t><w:br/><w:t>[应答：…]</w:t></w:r>）。
+        // 此时不能整段删除该 run，否则 br 之前的条款原文会被一起删掉；只删 run 内的应答尾部。
+        if (!textBeforeBreak(breakRunRef).isEmpty()) {
+            stripRunTailAfterLastBreak(breakRunRef);
+            for (int index = runs.size() - 1; index > breakRun; index--) { paragraph.removeRun(index); }
+            return true;
+        }
         for (int index = runs.size() - 1; index >= breakRun; index--) { paragraph.removeRun(index); }
         return true;
+    }
+
+    /** 取单个 run 中最后一个 &lt;w:br/&gt; 之后的文本，避免把换行前的条款原文算进应答行。 */
+    private static String textAfterLastBreak(XWPFRun run) {
+        var root = parse(run.getCTR().xmlText()).getDocumentElement();
+        StringBuilder tail = new StringBuilder();
+        boolean afterBreak = false;
+        for (Node node = root.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (!(node instanceof Element element)) { continue; }
+            String name = local(element);
+            if ("br".equals(name)) { tail.setLength(0); afterBreak = true; }
+            else if ("t".equals(name) && afterBreak) { tail.append(element.getTextContent()); }
+        }
+        return tail.toString();
+    }
+
+    /** 取单个 run 中第一个 &lt;w:br/&gt; 之前的文本，用于判断原文是否与应答合并进同一 run。 */
+    private static String textBeforeBreak(XWPFRun run) {
+        var root = parse(run.getCTR().xmlText()).getDocumentElement();
+        StringBuilder head = new StringBuilder();
+        for (Node node = root.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (!(node instanceof Element element)) { continue; }
+            String name = local(element);
+            if ("br".equals(name)) { break; }
+            else if ("t".equals(name)) { head.append(element.getTextContent()); }
+        }
+        return head.toString();
+    }
+
+    /** 用 XML 游标删除 run 内最后一个 &lt;w:br/&gt; 及其后的应答内容，保留换行前的原文节点。 */
+    private static void stripRunTailAfterLastBreak(XWPFRun run) {
+        var ctr = run.getCTR();
+        var cursor = ctr.newCursor();
+        int lastBreakIndex = -1;
+        int count = 0;
+        try {
+            if (cursor.toFirstChild()) {
+                do {
+                    if (cursor.getName() != null && "br".equals(cursor.getName().getLocalPart())) {
+                        lastBreakIndex = count;
+                    }
+                    count++;
+                } while (cursor.toNextSibling());
+            }
+        } finally { cursor.close(); }
+        if (lastBreakIndex < 0) { return; }
+        // 从后往前删，避免索引漂移；保留索引小于 lastBreakIndex 的原文节点。
+        for (int index = count - 1; index >= lastBreakIndex; index--) {
+            var removal = ctr.newCursor();
+            try {
+                removal.toFirstChild();
+                for (int step = 0; step < index; step++) { removal.toNextSibling(); }
+                removal.removeXml();
+            } finally { removal.close(); }
+        }
     }
 
     /** 紧邻的独立段落若整行是应答，删除该段落，避免回车拆段后残留旧应答；返回是否删除。 */

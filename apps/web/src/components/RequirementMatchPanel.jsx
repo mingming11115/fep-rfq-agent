@@ -139,7 +139,8 @@ function LiveRequirementMatchPanel({row, resources, canAdopt, draftMatchChoice, 
         failures = 0;
         setRun(result);
         setError('');
-        timer = setTimeout(load, matchNeedsPolling(result) ? 2000 : 15000);
+        // 仅在比对进行中轮询；进入终态即停止，后续由切文档/重新比对/操作刷新的重新挂载再查一次。
+        if (matchNeedsPolling(result)) { timer = setTimeout(load, 2000); }
       } catch (error) {
         console.error('查询条款比对结果失败', error);
         if (generation.current !== current) { return; }
