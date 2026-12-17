@@ -14,7 +14,7 @@ function fixture(){
   buPersonnelByBuId:{A:[{userId:'sr',roles:['SR'],enabled:true},{userId:'tech',roles:['技术'],enabled:true}],B:[],C:[]},
   projects:[{id:'P',buId:'A',name:'切割项目',ownerId:'sr',deadline:'2026-10-26'},{id:'Q',buId:'A',name:'验证项目',ownerId:'sr',deadline:'2026-10-27'},{id:'B1',buId:'B',name:'薄膜项目'},{id:'SECRET',buId:'D',name:'禁止泄漏项目'}],
   requirementsByProject:{Q:[{id:'r1',status:'已确认',original:'禁止泄漏原文',draft:'禁止泄漏应答'},{id:'r2',status:'已确认',needsReview:true},{id:'r3',status:'已确认',sourceRevision:true}]},
-  reviewsByProject:{},snapshotsByProject:{},documentsByProject:{},
+  reviewsByProject:{Q:[{id:'D1',requirementId:'r1',kind:'review',status:'待处理'}]},snapshotsByProject:{},documentsByProject:{},
   tasksById:Object.fromEntries([
    {id:'t1',projectId:'P',assigneeId:'sr',kind:'draft',status:'待处理',dueAt:'2026-10-26'},
    {id:'t2',projectId:'Q',assigneeId:'tech',kind:'confirm',status:'处理中',dueAt:'2026-10-27'},
@@ -26,9 +26,9 @@ function fixture(){
  };
 }
 
-test('BU overview aggregates current BU progress and excludes terminal tasks and source-invalid confirmations',()=>{
+test('BU overview aggregates current BU progress and excludes terminal tasks and unrelated proposals',()=>{
  const result=selectors.selectBuDashboard(fixture(),{now});
- assert.deepEqual(result.stats,{projects:2,active:2,overdueProjects:1,pendingTasks:3,overdueTasks:1,totalRequirements:3,confirmedRequirements:1,confirmationRate:33,enabledMembers:2});
+ assert.deepEqual(result.stats,{projects:2,active:2,overdueProjects:1,pendingTasks:3,overdueTasks:1,totalRequirements:3,reviewingRequirements:1,reviewingRate:33,enabledMembers:2});
  assert.deepEqual(result.projects.map(p=>p.id),['P','Q']);
  assert.deepEqual(result.stages.map(s=>[s.label,s.count]),[['待上传',1],['解析比对中',0],['评审确认中',1],['审批完成',0],['已导出',0]]);
  assert.deepEqual(result.workload.map(m=>[m.userId,m.pending,m.overdue]),[['tech',2,0],['sr',1,1]]);
@@ -76,7 +76,7 @@ test('legacy clarification tasks remain included in review distribution and pend
 
 test('an empty managed BU returns zero statistics and empty personnel without NaN',()=>{
  const result=selectors.selectBuDashboard(fixture(),{buId:'C',now});
- assert.deepEqual(result.stats,{projects:0,active:0,overdueProjects:0,pendingTasks:0,overdueTasks:0,totalRequirements:0,confirmedRequirements:0,confirmationRate:0,enabledMembers:0});
+ assert.deepEqual(result.stats,{projects:0,active:0,overdueProjects:0,pendingTasks:0,overdueTasks:0,totalRequirements:0,reviewingRequirements:0,reviewingRate:0,enabledMembers:0});
  assert.deepEqual(result.projects,[]);assert.deepEqual(result.workload,[]);
  assert.equal(JSON.stringify(result).includes('NaN'),false);
 });

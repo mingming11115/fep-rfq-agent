@@ -46,7 +46,7 @@ export default function DashboardPage({ appState, navigate, onOpenTask, onOpenPr
         return <article className="dashboard-project-row" key={project.id}>
           <div className="dashboard-project-name"><UiButton className="text-link" onClick={() => onOpenProject(project.id, 'view')}>{project.name}</UiButton><small>{project.customer} · {project.id}</small></div>
           <StatusBadge status={summary.stage}/>
-          <div className="dashboard-project-progress"><span>已确认 {summary.confirmed}/{summary.total}</span><Progress percent={summary.total ? Math.round(summary.confirmed / summary.total * 100) : 0} showInfo={false} size="small"/></div>
+          <div className="dashboard-project-progress"><span>评审中 {summary.reviewing}/{summary.total}</span><Progress percent={summary.total ? Math.round(summary.reviewing / summary.total * 100) : 0} showInfo={false} size="small"/></div>
           <UiButton className="btn btn-sm" onClick={() => onOpenProject(project.id, 'continue')}>继续处理{summary.pending > 0 ? '（' + summary.pending + '）' : ''}</UiButton>
         </article>;
       })}</div>

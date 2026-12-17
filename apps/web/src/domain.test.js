@@ -115,11 +115,10 @@ test('clause confirmation does not require removed response fields and preserves
   assert.equal(confirmed.evidence, '安全方案 V2');
 });
 
-test('formal export still checks evidence after clause confirmation while the reply stays optional', () => {
+test('formal export no longer requires database evidence after the confirmation flow is removed', () => {
   const confirmed = call('confirmRequirement', validRow({ conclusion: '有条件 Comply', draft: '', conditions: '', evidence: '' }));
   const issues = call('getExportIssues', [confirmed], []);
-  assert.ok(issues.some(issue => /证据/.test(issue.message)));
-  assert.ok(!issues.some(issue => /备注|答复/.test(issue.message)));
+  assert.deepEqual(issues, [], '右侧数据库证据/结论不再是审批或导出卡点，正文以左侧 Word 为准');
 });
 
 test('confirmed Comply can proceed to final review and export with only the conclusion', () => {
@@ -156,25 +155,28 @@ test('saving identical values preserves the confirmed version', () => {
   assert.notEqual(updated, row);
 });
 
-test('an empty or partly unconfirmed response is blocked from submission', () => {
+test('empty requirements still block submission while per-clause confirmation is no longer required', () => {
   const emptyIssues = call('getExportIssues', [], []);
   assert.ok(emptyIssues.some((issue) => /没有|尚无|至少/.test(issue.message)));
   const issues = call('getExportIssues', [validRow(), validRow({ id: 'req-2', status: '已确认' })], []);
-  assert.ok(issues.some((issue) => issue.id === 'req-test' && /确认/.test(issue.message)));
-  assert.ok(issues.every((issue) => issue.label && issue.message));
+  assert.deepEqual(issues, [], '逐条确认不再是审批/导出门禁');
+  const invalid = call('getExportIssues', [validRow({ original: ' ' })], []);
+  assert.ok(invalid.some((issue) => issue.id === 'req-test' && /客户要求原文/.test(issue.message)));
+  assert.ok(invalid.every((issue) => issue.label && issue.message));
 });
 
-test('invalid confirmed rows and every open review block submission', () => {
+test('database answer fields no longer block submission while every open review still does', () => {
   const issues = call('getExportIssues', [validRow({ status: '已确认', conclusion: '有条件 Comply', evidence: '' })], [
     { id: 'review-1', title: '样品验证', status: '处理中' },
     { id: 'review-2', title: '商务批准', status: '待审批' },
     { id: 'review-3', title: '已补齐附件', status: '已关闭' },
   ]);
-  assert.ok(issues.some((issue) => issue.id === 'req-test' && /证据/.test(issue.message)));
+  assert.ok(!issues.some((issue) => issue.id === 'req-test'), '右侧数据库结论/证据不再是审批卡点');
   assert.ok(issues.some((issue) => issue.id === 'review-1'));
   assert.ok(issues.some((issue) => issue.id === 'review-2'));
   assert.ok(!issues.some((issue) => issue.id === 'review-3'));
   assert.deepEqual(call('getExportIssues', [validRow({ status: '已确认' })], []), []);
+  assert.deepEqual(call('getExportIssues', [validRow({ conclusion: '待确认', status: '待处理' })], []), []);
 });
 
 test('a snapshot starts in approval and remains unchanged when source data is edited later', () => {

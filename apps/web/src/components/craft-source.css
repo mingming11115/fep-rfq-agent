@@ -20,7 +20,10 @@
 .craft-source .wc-tools .wc-file{font-size:12px;min-width:70px}
 .craft-editor-viewport{position:relative;flex:1;min-height:360px;overflow:hidden;background:#f1f1f3}
 .craft-editor-viewport>iframe{display:block;position:absolute;inset:0;width:100%;height:100%;border:0}
-.craft-freeze-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:8;display:block}
+.craft-freeze-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:8;display:block;opacity:0;transition:opacity .2s ease}
+/* 冻结上一帧时立即显示，不留淡入；释放时移除该类即触发上面的淡出过渡。 */
+.craft-freeze-overlay.is-frozen{opacity:1;transition:none}
+@media(prefers-reduced-motion:reduce){.craft-freeze-overlay{transition:none}}
 .craft-location-notice{position:absolute;inset:auto 12px 36px;z-index:5;box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);border-radius:6px;box-shadow:0 2px 8px #1d345426}
 .craft-location-notice[data-clause-status=matched]{pointer-events:none}
 .office-source-expanded .craft-editor-viewport{min-height:0}

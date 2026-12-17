@@ -18,13 +18,13 @@ test('system-recommended Comply may enter final review without a manual confirma
   assert.deepEqual(r,before);assert.equal(r.confirmedAt,undefined);
 });
 
-test('non-Comply recommendations and manually selected Comply still require explicit confirmation',()=>{
+test('per-clause confirmation is no longer required regardless of the system recommendation',()=>{
   for(const conclusion of ['有条件 Comply','不满足','不适用','待确认']){
     const r=row({systemRecommendation:{conclusion,original:'客户要求'},conclusion:'Comply'});
-    assert.ok(getExportIssues([r],[],'P').some(issue=>/确认/.test(issue.message)),conclusion);
+    assert.deepEqual(getExportIssues([r],[],'P'),[],conclusion);
     assert.deepEqual(getExportIssues([{...r,status:'已确认'}],[],'P'),[]);
   }
-  assert.ok(getExportIssues([row({systemRecommendation:undefined})],[],'P').length);
+  assert.deepEqual(getExportIssues([row({systemRecommendation:undefined})],[],'P'),[]);
 });
 
 test('legacy matching keeps the reference library version separate from the edited clause version',()=>{
@@ -36,12 +36,16 @@ test('legacy matching keeps the reference library version separate from the edit
 
 test('a different source version cannot reuse an earlier system recommendation',()=>{
   const r=row({sourceVersion:'V2',systemRecommendation:{...row().systemRecommendation,sourceVersion:'V1'}});
-  assert.ok(getExportIssues([r],[],'P').length);
+  assert.equal(matchingSuggestion(r,'P').conclusion,'待确认','过期的来源版本不能复用旧系统建议');
+  assert.deepEqual(getExportIssues([r],[],'P'),[],'系统建议过期不再作为审批阻断项');
 });
 
-test('Comply never bypasses missing evidence, pending proposals, source changes or open reviews',()=>{
-  for(const patch of [{evidence:''},{draft:''},{matchLevel:'none'},{score:80},{sourceRevision:true},{sourceCorrected:true},{needsReview:true},{original:'客户新版要求'},{pendingReviewProposal:{reviewId:'V'}},{conclusion:'不满足'},{status:'评审中'}]){
+test('source structure, pending proposals and open reviews block export while database answers do not',()=>{
+  for(const patch of [{original:'  '},{pendingReviewProposal:{reviewId:'V'}}]){
     assert.ok(getExportIssues([row(patch)],[],'P').length,JSON.stringify(patch));
+  }
+  for(const patch of [{status:'待处理'},{status:'评审中'},{draft:''},{evidence:''},{conclusion:'待确认'},{conclusion:'有条件 Comply',evidence:''}]){
+    assert.deepEqual(getExportIssues([row(patch)],[],'P'),[],JSON.stringify(patch));
   }
   assert.ok(getExportIssues([row()],[{id:'V',requirementId:'R',status:'待处理'}],'P').length);
 });

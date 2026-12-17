@@ -21,9 +21,9 @@ export function selectBuDashboard(state,{actorId=state.actorId,buId=state.active
  const projects=scopedProjects.map(project=>{
   const summary=getProjectSummary(state,project.id,actorId),rows=state.requirementsByProject?.[project.id]||[];
   const pending=tasks.filter(t=>t.projectId===project.id).length;
-  const confirmed=rows.filter(r=>r.status==='已确认'&&!r.needsReview&&!r.sourceRevision&&!r.sourceCorrected).length;
+  const reviewing=summary.reviewing;
   return {id:project.id,name:project.name,customer:project.customer||'未填写客户',ownerName:project.ownerId?personName(state,project.ownerId):project.owner||'未分派',deadline:project.deadline||'',
-   stage:summary.stage,total:rows.length,confirmed,pending,reviews:summary.reviews,clarifications:summary.clarifications,rechecks:summary.rechecks,
+   stage:summary.stage,total:rows.length,reviewing,pending,reviews:summary.reviews,clarifications:summary.clarifications,rechecks:summary.rechecks,
    overdueTasks:overdueTasks.filter(t=>t.projectId===project.id).length,
    overdue:summary.stage!=='已导出'&&isTaskOverdue({status:'待处理',dueAt:project.deadline},now)};
  });
@@ -35,12 +35,12 @@ export function selectBuDashboard(state,{actorId=state.actorId,buId=state.active
    pending:tasks.filter(t=>t.assigneeId===userId).length,overdue:overdueTasks.filter(t=>t.assigneeId===userId).length,
    projects:scopedProjects.filter(p=>p.participantIds?.includes(userId)||p.ownerId===userId).length};
  }).sort((a,b)=>b.pending-a.pending||b.overdue-a.overdue||a.name.localeCompare(b.name,'zh-CN'));
- const totalRequirements=projects.reduce((n,p)=>n+p.total,0),confirmedRequirements=projects.reduce((n,p)=>n+p.confirmed,0);
+ const totalRequirements=projects.reduce((n,p)=>n+p.total,0),reviewingRequirements=projects.reduce((n,p)=>n+p.reviewing,0);
  return {
   bu:{id:bu.id,name:bu.name},projects,workload,
   approval:getBuApprovalMetrics(state,scopedProjects,{now,periodDays:approvalPeriodDays,dataMode:approvalDataMode}),
   stats:{projects:projects.length,active:projects.filter(p=>p.stage!=='已导出').length,overdueProjects:projects.filter(p=>p.overdue).length,pendingTasks:tasks.length,overdueTasks:overdueTasks.length,
-   totalRequirements,confirmedRequirements,confirmationRate:totalRequirements?Math.round(confirmedRequirements/totalRequirements*100):0,enabledMembers:enabledMembers.length},
+   totalRequirements,reviewingRequirements,reviewingRate:totalRequirements?Math.round(reviewingRequirements/totalRequirements*100):0,enabledMembers:enabledMembers.length},
   stages:stages.map(label=>({label,count:projects.filter(p=>p.stage===label).length})),
   taskGroups:taskGroups.map(({label,kinds})=>({label,count:tasks.filter(t=>kinds.includes(t.kind)).length})),
  };

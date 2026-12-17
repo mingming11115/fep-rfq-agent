@@ -26,6 +26,7 @@ import com.naura.rfq.model.entity.Requirement;
 import com.naura.rfq.model.parse.SourceRef;
 import com.naura.rfq.security.AccessGuard;
 import com.naura.rfq.security.CurrentUser;
+import com.naura.rfq.storage.OfficeFileStore;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Instant;
@@ -36,7 +37,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -82,6 +82,8 @@ public class ApprovedDocumentExportService {
     private ProjectWorkScope work;
     @Autowired
     private WordExportPlanner planner;
+    @Autowired
+    private OfficeFileStore officeFileStore;
 
     public record ExportFile(String name, String contentType, byte[] bytes, ExportSummary summary) {
         public ExportFile(String name, String contentType, byte[] bytes) {
@@ -131,20 +133,76 @@ public class ApprovedDocumentExportService {
         var snapshot = requireExportableSnapshot(projectId, snapshotId);
         validateReviewers(project, snapshot.path("finalReview").path("reviewers"));
         var notes = validateContents(project, snapshot);
-        if (wordInBody) {
-            notes = inlineAnswers(notes);
-        }
-        Map<String, List<TableExportPlan>> requested = plans == null ? Map.of() : plans;
         ExportFile result;
-        if (notes.size() == 1) {
-            var entry = notes.entrySet().iterator().next();
-            result = exportDocument(user, entry.getKey(), entry.getValue(), wordInBody,
-                    plansFor(entry.getKey(), requested));
+        if (snapshot.path("frozenDocuments").isArray() && !snapshot.path("frozenDocuments").isEmpty()) {
+            // 新模式：直接交付审批通过时锁定的左侧 Word 批阅稿字节，不再从空白原件重跑 WordAnswerWriter。
+            result = exportFrozenDocuments(user, project, snapshot.path("frozenDocuments"));
         } else {
-            result = exportZip(user, project, notes, wordInBody, requested);
+            // 向后兼容：历史旧快照没有 frozenDocuments，沿用原有回填/批注导出分支。
+            if (wordInBody) {
+                notes = inlineAnswers(notes);
+            }
+            Map<String, List<TableExportPlan>> requested = plans == null ? Map.of() : plans;
+            if (notes.size() == 1) {
+                var entry = notes.entrySet().iterator().next();
+                result = exportDocument(user, entry.getKey(), entry.getValue(), wordInBody,
+                        plansFor(entry.getKey(), requested));
+            } else {
+                result = exportZip(user, project, notes, wordInBody, requested);
+            }
         }
         markExported(project);
         return result;
+    }
+
+    /**
+     * 逐个来源文件交付审批时冻结的批阅稿：锁定的 Craft 文档直接读取 review-{revision} 字节；
+     * 未批阅过的文件回退到原始上传文件。单文件直接返回，多文件打包为 ZIP。
+     */
+    private ExportFile exportFrozenDocuments(CurrentUser user, Project project, JsonNode frozenDocuments)
+            throws IOException {
+        List<ExportFile> files = new ArrayList<>();
+        for (JsonNode entry : frozenDocuments) {
+            String craftId = entry.path("craftDocumentId").asText("");
+            String sourceFileId = entry.path("sourceFileId").asText();
+            String name = safeName(entry.path("fileName").asText(sourceFileId));
+            byte[] bytes;
+            String contentType;
+            if (!craftId.isBlank()) {
+                long revision = entry.path("revision").asLong(-1);
+                String digest = entry.path("digest").asText("");
+                bytes = officeFileStore.readReviewBytes(craftId, revision, digest);
+                contentType = name.toLowerCase(Locale.ROOT).endsWith(".pdf")
+                        ? "application/pdf"
+                        : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            } else {
+                var original = originalFiles.download(user, sourceFileId);
+                bytes = original.content();
+                name = safeName(original.name());
+                contentType = original.contentType();
+            }
+            files.add(new ExportFile(insertSuffix(name, "-正式应答"), contentType, bytes));
+        }
+        if (files.isEmpty()) {
+            throw new BusinessException(409, "快照未锁定任何可交付文件，请重新提交审批");
+        }
+        if (files.size() == 1) {
+            return files.get(0);
+        }
+        try (var bytes = new ByteArrayOutputStream(); var zip = new ZipOutputStream(bytes)) {
+            Set<String> filenames = new HashSet<>();
+            for (ExportFile file : files) {
+                String name = file.name();
+                for (int number = 2; !filenames.add(name.toLowerCase(Locale.ROOT)); number++) {
+                    name = insertSuffix(file.name(), "-" + number);
+                }
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write(file.bytes());
+                zip.closeEntry();
+            }
+            zip.finish();
+            return new ExportFile(safeName(project.getName()) + "-正式应答.zip", "application/zip", bytes.toByteArray());
+        }
     }
 
     /**
@@ -278,18 +336,15 @@ public class ApprovedDocumentExportService {
             String id = row.path("id").asText();
             var requirement = sourceRows.get(id);
             var response = responses.get(id);
-            if (!seenRows.add(id) || requirement == null || response == null
-                    || requirement.getExtractionStatus() != null && !"VALID".equals(requirement.getExtractionStatus()) || !"已确认".equals(response.path("status").asText())
-                    || response.has("sourceRequirementVersion") && response.path("sourceRequirementVersion").asLong(-1) != requirement.getVersion()) {
-                throw changed();
-            }
-            if (response.hasNonNull("matchReference") && !matches.referenceAvailable(project, requirement, response.path("matchReference"))) {
+            // 右侧数据库应答记录不再作为交付真相源：允许为空（例如用户只在左侧 Word 批阅稿中作答）。
+            // 仅保留条款必须存在、抽取状态有效、来源文件版本一致等结构性检查。
+            if (!seenRows.add(id) || requirement == null
+                    || requirement.getExtractionStatus() != null && !"VALID".equals(requirement.getExtractionStatus())) {
                 throw changed();
             }
             var source = sourceFiles.get(requirement.getDocumentId());
             if (source == null || !source.getId().equals(row.path("sourceFileId").asText())
-                    || !version(source).equals(row.path("sourceVersion").asText())
-                    || !sameAnswer(row, requirement, response)) {
+                    || !version(source).equals(row.path("sourceVersion").asText())) {
                 throw changed();
             }
             var refs = SourceRef.decode(requirement.getSourceRefsJson());
@@ -307,18 +362,19 @@ public class ApprovedDocumentExportService {
                 sourceAnchor = block.getSourceAnchor();
             }
             if (pinSources && row instanceof ObjectNode frozen) {
-                validateFinalAnswer(response);
                 frozen.put("sourceAnchor", sourceAnchor);
                 frozen.put("sourceRequirementVersion", requirement.getVersion());
                 frozen.put("section", requirement.getSectionPath());
-                if (response.hasNonNull("matchReference")) {
+                if (response != null && response.hasNonNull("matchReference")) {
                     frozen.set("matchReference", response.get("matchReference"));
                 } else {
                     frozen.remove("matchReference");
                 }
             }
-            String conclusion = response.path("conclusion").asText("");
-            String remark = ResponseService.answerRemark(response);
+            // 无数据库应答记录时以快照行自身的应答字段兜底，保证旧导出分支不出现空引用。
+            JsonNode answerSource = response != null ? response : row;
+            String conclusion = answerSource.path("conclusion").asText("");
+            String remark = ResponseService.answerRemark(answerSource);
             notes.computeIfAbsent(source.getId(), ignored -> new ArrayList<>())
                     .add(primary == null
                             ? new Note(sourceAnchor, requirement.getOriginalText(), answerText(row), conclusion, remark, false)
@@ -326,17 +382,6 @@ public class ApprovedDocumentExportService {
         }
 
         return notes;
-    }
-
-    private static void validateFinalAnswer(JsonNode response) {
-        String conclusion = response.path("conclusion").asText();
-        if ("Comply".equals(conclusion)) {
-            return;
-        }
-        if (!Set.of("有条件 Comply", "不满足", "不适用").contains(conclusion) || ResponseService.answerDraft(response).isBlank()
-                || "有条件 Comply".equals(conclusion) && response.path("evidence").asText().isBlank()) {
-            throw new BusinessException(409, "定稿需要完整答复，有条件应答还须提供依据");
-        }
     }
 
     JsonNode latestSnapshot(String projectId) {
@@ -434,28 +479,6 @@ public class ApprovedDocumentExportService {
                 && !config.get(0).path("technicalReviewSettings").equals(frozen.path("personnel").path("settings"))) {
             throw changed();
         }
-    }
-
-    private static boolean sameAnswer(JsonNode row, Requirement requirement, JsonNode response) {
-        if (!row.path("original").asText().equals(requirement.getOriginalText())
-                || !row.path("clause").asText("").equals(Objects.toString(requirement.getCustomerClauseNo(), ""))
-                || !row.path("title").asText("").equals(Objects.toString(requirement.getTitle(), ""))
-                || row.path("version").asLong(-1) != response.path("version").asLong(-2)
-                || response.hasNonNull("pendingReviewProposal")) {
-            return false;
-        }
-        String assignee = Objects.toString(requirement.getConfirmationAssigneeId(), response.path("confirmationAssigneeId").asText(""));
-        if (!assignee.equals(row.path("confirmationAssigneeId").asText(""))) {
-            return false;
-        }
-        return ResponseService.answerDraft(row).equals(ResponseService.answerDraft(response))
-                && ResponseService.answerRemark(row).equals(ResponseService.answerRemark(response))
-                && List.of("conclusion", "evidence", "status", "confirmedAt", "confirmedBy")
-                        .stream().allMatch(field -> fieldValue(row.path(field)).equals(fieldValue(response.path(field))));
-    }
-
-    private static String fieldValue(JsonNode field) {
-        return field.isValueNode() || field.isMissingNode() ? field.asText("") : field.toString();
     }
 
     private static String version(CustomerDocument file) { return "V" + file.getVersion() + ".0"; }

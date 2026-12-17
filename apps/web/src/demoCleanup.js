@@ -2,7 +2,7 @@ import {getProjectSummary} from './projectSelectors.js';
 import {PROJECT_STAGE_LABELS} from './projectStage.js';
 import {createDemoState} from './data.js';
 import {upgradePrototypeState} from './stateMigration.js';
-import {selectResponseCards, RESPONSE_STATUS_LABELS} from './responseCardQueue.js';
+import {responseStatusLabel, RESPONSE_STATUS_LABELS} from './responseCardQueue.js';
 import {getEligiblePersonnel, personName} from './personnelDomain.js';
 
 const cleanupVersion = 4;
@@ -79,7 +79,8 @@ export function tidyDemoState(previous) {
     const selected = [];
     // Retain existing answers in their exact cells; fill only missing combinations.
     for (const [processingStatus, label, prefix] of processingStates) for (const [index, conclusion] of conclusions.entries()) {
-      const candidates = selectResponseCards(rows, reviews, {status: processingStatus}).filter(row => row.conclusion === conclusion);
+      // 按评审感知的单条状态标签分组（待处理 / 评审中 / 已确认），不依赖顶部统计筛选键。
+      const candidates = rows.filter(row => responseStatusLabel(row, reviews) === label && row.conclusion === conclusion);
       const current = candidates.find(row => row.demoStatusExample) || candidates[0];
       if (current) { selected.push(current); continue; }
       const base = rows.find(row => row.conclusion === conclusion) || copy(fallback.requirementsByProject[exampleId].find(row => row.conclusion === conclusion));

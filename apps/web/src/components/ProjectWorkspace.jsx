@@ -16,7 +16,7 @@ export default function ProjectWorkspace({route,summary,project,actorRole,projec
  const isDetail=['response','settings','versions','reviews'].includes(route.page);
  const header=<PageContainer className="rfq-project-heading" ghost breadcrumb={false}
    onBack={onReturn} backIcon={<ArrowLeft size={16}/>}
-   title={<span className="rfq-project-title-group"><h1 className="rfq-page-title" title={project.name}>{project.name}</h1>{isDetail&&summary?.total>0&&<Tag className="rfq-project-progress-pill" color={summary.confirmed===summary.total?'success':'processing'}>已确认 {summary.confirmed}/{summary.total}</Tag>}</span>}
+   title={<span className="rfq-project-title-group"><h1 className="rfq-page-title" title={project.name}>{project.name}</h1>{isDetail&&summary?.total>0&&<Tag className="rfq-project-progress-pill" color={summary.reviewing>0?'processing':'default'}>评审中 {summary.reviewing}/{summary.total}</Tag>}</span>}
 
    extra={<>
      {isDetail&&projectInfoPanel&&<UiButton className="btn" aria-haspopup="dialog" aria-expanded={infoOpen} onClick={()=>setInfoOpen(true)}><FileText size={14}/>项目信息</UiButton>}

@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Alert,Button,Dropdown,Empty,Spin} from 'antd';
 import {FullscreenOutlined,FullscreenExitOutlined} from '@ant-design/icons';
-import {Check,FileText,MoreHorizontal,Pencil,Plus,Upload,X} from './icons';
+import {FileText,MoreHorizontal,Pencil,Plus,Upload,X} from './icons';
 import {craftRequest,craftSourceKey,craftDemoAsset,loadCraftDemo,uploadCraftFile,importOfficeReview,assertCraftSource,createCraftSaveQueue,saveCraftReview,downloadCraftFile,downloadCraftBlob,supportsCraft} from '../craftClient';
 import {createCraftProjectEditor} from '../craftEditorBridge';
 import {importDatabaseOriginal} from '../databaseSource.js';
@@ -17,7 +17,7 @@ import './craft-source.css';
 const read=key=>{try{return JSON.parse(localStorage.getItem(key)||'null');}catch{ console.error('读取本地文档关联失败'); return null;}};
 const emptyComments=[];
 
-export default function CraftSourcePane({file,source,canManage=false,canEditBody,user,rows=[],selectedAnchor,allComments=emptyComments,people=[],canEditRow=()=>false,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment,activeCommentId,showResponses=true,responsePreview,onQuote,onExtractSelection,onDirectAddSelection,onSelectionBatchAction,onClauseQuickAction,activeClauseMeta,editorHandleRef,onDocumentOutlineChange,onReadAnswers,toolbar,directory}){
+export default function CraftSourcePane({file,source,canManage=false,canEditBody,user,rows=[],selectedAnchor,allComments=emptyComments,people=[],canEditRow=()=>false,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment,activeCommentId,showResponses=true,responsePreview,onQuote,onExtractSelection,onDirectAddSelection,onSelectionBatchAction,onClauseQuickAction,activeClauseMeta,editorHandleRef,onDocumentOutlineChange,toolbar,directory}){
   const effectiveEditBody = canEditBody ?? canManage;
   const bindingKey='fep-rfq-craft-source:'+craftSourceKey(source);
   const [reference,setReference]=useState(()=>file?.craft||read(bindingKey));
@@ -34,13 +34,12 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
   const [moreOpen,setMoreOpen]=useState(false),[requestingSave,setRequestingSave]=useState(false),[saveFailed,setSaveFailed]=useState(false),[downloading,setDownloading]=useState(false),[downloadError,setDownloadError]=useState(null);
   const [freezing,setFreezing]=useState(false);
   const freezeCanvas=useRef(null),freezeTimer=useRef(null),freezeToken=useRef(0),freezePrevDoc=useRef(''),syncPending=useRef(null),syncingRef=useRef(false);
-  const moreTrigger=useRef(null),saveRequest=useRef(false),downloadRequest=useRef(false);
+  const moreTrigger=useRef(null),saveRequest=useRef(false),downloadRequest=useRef(false),autoSaveTimer=useRef(null),saveFileRef=useRef(null);
   const frame=useRef(null),overlay=useRef(null),tools=useRef(null),picker=useRef(null),editor=useRef(null),saveQueue=useRef(null);
   const alive=useRef(true),generation=useRef(0),dirtyRef=useRef(false),pendingSaves=useRef(0),abortLoad=useRef(null),saveWaiters=useRef([]);
   const resolveSaveWaiters=ok=>{saveWaiters.current.splice(0).forEach(done=>done(ok));};
   const blockScope=JSON.stringify([file?.backendDocumentId,file?.lastRunId,file?.status,user?.id]);
-  const latest=useRef();latest.current={rows,sourceBlocks:sourceBlocks?.scope===blockScope?sourceBlocks.blocks:undefined,comments:allComments,people,canEditRow,editDocument:effectiveEditBody,selectedAnchor,activeCommentId,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment,onReadAnswers};
-  const readAnswersScope=useRef('');
+  const latest=useRef();latest.current={rows,sourceBlocks:sourceBlocks?.scope===blockScope?sourceBlocks.blocks:undefined,comments:allComments,people,canEditRow,editDocument:effectiveEditBody,selectedAnchor,activeCommentId,onProjectCommentsChange,onSelectAnchor,onSelectComment,onUnlinkedComment};
   const identity=craftSourceKey(source,user?.id);
   function markDirty(){if(!alive.current) { return; } generation.current++;dirtyRef.current=true;setDirty(true);if(window.__rfqOfficeUnsaved?.key===identity) { window.__rfqOfficeUnsaved.dirty=true; }}
   function publish(update){
@@ -101,23 +100,6 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
     }).catch(cause=>{if(current) { console.error('读取 Word 原文定位内容失败', cause); }});
     return()=>{current=false;};
   },[blockScope,meta?.fileType]);
-
-  useEffect(()=>{
-    if(!reference?.id||!meta||meta.fileType!=='docx'||!bytes||!rows?.length) { return; }
-    const scope=JSON.stringify([reference.id,meta.revision]);
-    if(readAnswersScope.current===scope) { return; }
-    readAnswersScope.current=scope;
-    const items=rows.map(row=>{
-      const primaryRef=Array.isArray(row.sourceRefs)&&row.sourceRefs.length?row.sourceRefs[0]:null;
-      const anchor=primaryRef?.anchor||row.sourceAnchor||'';
-      const quote=primaryRef?.quote||row.originalText||row.original||row.description||'';
-      return {id:row.id,anchor,quote};
-    }).filter(item=>item.anchor||item.quote);
-    if(!items.length) { return; }
-    craftRequest(`/documents/${encodeURIComponent(reference.id)}/read-answers`,reference,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})})
-      .then(result=>{if(alive.current&&readAnswersScope.current===scope&&Array.isArray(result?.answers)) { latest.current.onReadAnswers?.(result.answers); }})
-      .catch(cause=>{console.error('读取左侧 Word 已填应答失败', cause);});
-  },[reference?.id,meta?.revision,meta?.fileType,bytes,rows]);
 
   useEffect(()=>{
     if(!bytes||!meta||!reference||!frame.current||!overlay.current||!tools.current) { return; }
@@ -195,6 +177,7 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
     catch(cause){ console.error('提交编辑器保存请求失败', cause); if(alive.current){setSaveFailed(true);setError(cause.message);} resolveSaveWaiters(false);}
     finally{saveRequest.current=false;if(alive.current) { setRequestingSave(false); }}
   }
+  saveFileRef.current=saveFile;
   function retryFile(){
     if(saveFailed||backup&&dirty){void saveFile();return;}
     setError('');if(editor.current&&!editorState.ready) { setFrameEpoch(value=>value+1); } else if(editor.current) { editor.current.retry(); } else { setRetry(value=>value+1); }
@@ -240,6 +223,16 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
   },[canLocate,sourceStatus,locationKey,locationConfirmation]);
   const showLocationNotice=canLocate&&sourceStatus!=='waiting'&&(sourceStatus!=='matched'||!locating&&locationNotice?.key===locationKey);
   const canSaveFile=Boolean(reference&&bytes&&!loading&&editorState.ready&&editorState.sessionKey===JSON.stringify([reference.id,frameEpoch])&&(effectiveEditBody||rows.some(row=>canEditRow(row))));
+  // 停顿 2 秒无新输入自动保存左侧 Word 批阅稿，降低忘记 Ctrl+S 的风险；记录失败态时不自动重试，由用户决定。
+  useEffect(()=>{
+    if(!dirty||!canSaveFile||saving||requestingSave||saveFailed) { return; }
+    const timer=window.setTimeout(()=>{
+      autoSaveTimer.current=null;
+      if(alive.current&&dirtyRef.current&&!saveRequest.current&&!pendingSaves.current) { void saveFileRef.current?.(); }
+    },2000);
+    autoSaveTimer.current=timer;
+    return()=>{window.clearTimeout(timer);if(autoSaveTimer.current===timer) { autoSaveTimer.current=null; }};
+  },[dirty,canSaveFile,saving,requestingSave,saveFailed,editorState.sessionKey]);
   const canDownloadFile=Boolean(reference&&meta&&!loading);
   const fileState=loading?'loading':!reference?'missing':!bytes?'unopened':saving||requestingSave?'saving':saveFailed?'failed':dirty?'dirty':'saved';
   const fileStateText={loading:'文件加载中',missing:'未关联原件',unopened:'文件未打开',saving:'文件保存中',failed:'文件保存失败',dirty:'文件未保存',saved:'文件已保存'}[fileState];
@@ -264,7 +257,8 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
       ctx.clearRect(0,0,overlayCanvas.width,overlayCanvas.height);
       ctx.drawImage(sourceCanvas,0,0,overlayCanvas.width,overlayCanvas.height);
       // 同步显示冻结画布，避免在 React 下一帧渲染前 wordcraft:open 已清空画布闪出页首。
-      overlayCanvas.hidden=false;
+      // is-frozen 无淡入；释放时移除该类由 CSS 淡出，避免隐藏瞬间的硬切。
+      overlayCanvas.classList.add('is-frozen');
       window.clearTimeout(freezeTimer.current);
       freezeToken.current++;
       freezePrevDoc.current=editorState.documentOutline?.document||'';
@@ -413,8 +407,8 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
     <link rel="stylesheet" href={`${import.meta.env.BASE_URL}word-comments.css`} precedence="craft-comments"/>
     <div className={`office-toolbar ${toolbar?'rfq-document-toolbar':''}`} role={toolbar?'toolbar':undefined} aria-label={toolbar?'文档工具栏':undefined}>
       {toolbar?<div className="office-title rfq-document-identity"><div className="rfq-document-file">{toolbar.fileSelector}</div>{toolbar.fileAction}<span className="rfq-document-version">{source.sourceVersion}</span><small className={`rfq-file-state is-${fileState}`} role="status" aria-label="文件保存状态" title={`${fileStateText} · 批阅副本 · ${accessText} · ${fileName}`}><i aria-hidden="true"/><span className="rfq-file-state-label">{fileStateText}</span></small></div>:<div className="office-title"><FileText size={17}/><div><strong>{fileName}</strong><small role="status">批阅副本 · {accessText} · 批注与协作记录联动{saving?' · 保存中':dirty?' · 有未保存修改':''}</small></div></div>}
-      <div className="office-actions">{toolbar?.actions}{showFormatToolbarControl&&<Button size="small" type={editorState.editorToolsVisible?'primary':'default'} aria-label="Word 格式工具栏" title={editorState.editorToolsVisible?'隐藏 Word 格式工具栏':'展开 Word 格式工具栏（表格/填空/勾选/撤销）'} icon={<Pencil size={13}/>} onClick={()=>void toggleEditorTools()}><span className="rfq-editor-tools-label">格式</span></Button>}<Button size="small" title={expanded?'还原原文件区':'放大原文件区'} aria-label={expanded?'还原原文件区':'放大原文件区'} onClick={()=>setExpanded(!expanded)}>{expanded?<FullscreenExitOutlined/>:<FullscreenOutlined/>}</Button>
-      <Dropdown open={moreOpen} onOpenChange={setMoreOpen} trigger={['click']} placement="bottomRight" destroyOnHidden overlayClassName="rfq-file-menu" menu={{items:[{key:'save',disabled:!canSaveFile||saving||requestingSave,label:<span className="rfq-file-menu-save"><span>保存批阅稿</span><kbd>Ctrl/Cmd+S</kbd></span>},{type:'divider'},{key:'original',disabled:!canDownloadFile||downloading,label:'下载原件'},{key:'review',disabled:!canDownloadFile||downloading,label:'下载已保存批阅稿'}],onClick:({key})=>{setMoreOpen(false);if(key==='save') { void saveFile(); } else { void downloadFile(key); }},onKeyDown:event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setMoreOpen(false);moreTrigger.current?.focus();}}}}><Button ref={moreTrigger} size="small" aria-label="更多文件操作" title="更多" aria-haspopup="menu" aria-expanded={moreOpen} icon={<MoreHorizontal size={14}/>}/></Dropdown></div>
+      <div className="office-actions">{toolbar?.actions}{canSaveFile&&(dirty||saveFailed)&&<Button size="small" type="primary" loading={saving||requestingSave} aria-label="保存批阅稿" title="保存批阅稿（Ctrl/Cmd+S）" onClick={()=>void saveFile()}>保存</Button>}{showFormatToolbarControl&&<Button size="small" type={editorState.editorToolsVisible?'primary':'default'} aria-label="Word 格式工具栏" title={editorState.editorToolsVisible?'隐藏 Word 格式工具栏':'展开 Word 格式工具栏（表格/填空/勾选/撤销）'} icon={<Pencil size={13}/>} onClick={()=>void toggleEditorTools()}><span className="rfq-editor-tools-label">格式</span></Button>}<Button size="small" title={expanded?'还原原文件区':'放大原文件区'} aria-label={expanded?'还原原文件区':'放大原文件区'} onClick={()=>setExpanded(!expanded)}>{expanded?<FullscreenExitOutlined/>:<FullscreenOutlined/>}</Button>
+      <Dropdown open={moreOpen} onOpenChange={setMoreOpen} trigger={['click']} placement="bottomRight" destroyOnHidden overlayClassName="rfq-file-menu" menu={{items:[{key:'save',disabled:!canSaveFile||saving||requestingSave,label:<span className="rfq-file-menu-save"><span>保存批阅稿</span><kbd>Ctrl/Cmd+S</kbd></span>},{type:'divider'},...(toolbar?.moreItems?.length?[...toolbar.moreItems,{type:'divider'}]:[]),{key:'original',disabled:!canDownloadFile||downloading,label:'下载原件'},{key:'review',disabled:!canDownloadFile||downloading,label:'下载已保存批阅稿'}],onClick:({key})=>{setMoreOpen(false);const custom=toolbar?.moreItems?.find(item=>item.key===key);if(custom?.onClick){custom.onClick();return;}if(key==='save') { void saveFile(); } else { void downloadFile(key); }},onKeyDown:event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setMoreOpen(false);moreTrigger.current?.focus();}}}}><Button ref={moreTrigger} size="small" aria-label="更多文件操作" title="更多" aria-haspopup="menu" aria-expanded={moreOpen} icon={<MoreHorizontal size={14}/>}/></Dropdown></div>
     </div>
     {directory}
     {selectionError&&<Alert type="error" showIcon message={selectionError} closable onClose={()=>setSelectionError('')}/>}
@@ -427,20 +421,16 @@ export default function CraftSourcePane({file,source,canManage=false,canEditBody
       <div className="craft-editor-and-advice">
       <div className="craft-editor-viewport">
         <iframe key={frameEpoch} ref={frame} title={meta?.fileType==='pdf'?'PDF 原文与统一批注':'Word 原文与统一批注'} allow="fullscreen; clipboard-read; clipboard-write"/>
-        <canvas ref={freezeCanvas} className="craft-freeze-overlay" hidden={!freezing} aria-hidden="true"/>
+        <canvas ref={freezeCanvas} className={`craft-freeze-overlay${freezing?' is-frozen':''}`} aria-hidden="true"/>
         <div className="word-classic-document original-comments" ref={overlay}/>
         {selectionBubblePos&&<div className="rfq-word-selection-bubble" role="toolbar" aria-label="文档划选快捷操作" style={{left:selectionBubblePos.left+'px',top:selectionBubblePos.top+'px'}} onMouseDown={event=>event.preventDefault()}>
           {selectionMatchedRows.length>=2&&onSelectionBatchAction?<>
             <span className="rfq-word-selection-count">已框中 {selectionMatchedRows.length} 条</span>
-            <Button size="small" type="primary" onClick={()=>onSelectionBatchAction('confirm',selectionMatchedRows)}>批量确认</Button>
             {canManage&&<Button size="small" onClick={()=>onSelectionBatchAction('exclude',selectionMatchedRows)}>无需应答</Button>}
           </>:<>
             {onDirectAddSelection&&<Button size="small" type="primary" loading={readingSelection} icon={<Plus size={12}/>} onClick={()=>void directAddSelection()}>直接设为条款</Button>}
             {onExtractSelection&&<Button size="small" loading={readingSelection} onClick={()=>void extractSelection()}>AI 拆解</Button>}
-            {onClauseQuickAction&&activeClauseMeta&&<>
-              <button type="button" className={`rfq-gutter-btn is-confirm${activeClauseMeta.confirmed?' is-done':''}`} disabled={!activeClauseMeta.canConfirm||activeClauseMeta.busy} title={activeClauseMeta.confirmed?'本条已确认放行':activeClauseMeta.canConfirm?'签字放行本条（确认）':'当前账号无本条确认权限'} aria-label="确认放行本条" onClick={()=>onClauseQuickAction('confirm')}><Check size={13}/></button>
-              {activeClauseMeta.canExclude&&<button type="button" className="rfq-gutter-btn is-danger" disabled={activeClauseMeta.busy} title="标为无需应答（移出待处理）" aria-label="标为无需应答" onClick={()=>onClauseQuickAction('exclude')}><X size={13}/></button>}
-            </>}
+            {onClauseQuickAction&&activeClauseMeta&&activeClauseMeta.canExclude&&<button type="button" className="rfq-gutter-btn is-danger" disabled={activeClauseMeta.busy} title="标为无需应答（移出待处理）" aria-label="标为无需应答" onClick={()=>onClauseQuickAction('exclude')}><X size={13}/></button>}
           </>}
         </div>}
         {!editorState.ready&&!error&&<div className="office-loading"><Spin/><span>正在打开原文件…</span></div>}
