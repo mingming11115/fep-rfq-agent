@@ -586,26 +586,6 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     if(staleSource||!selectableFiles.some(item=>item.id===file?.id)) { return undefined; }
     return selection=>guardedDetail(()=>setSelectionDraft({projectId:project.id,file,selection}));
   }
-  function directSelectionAction(file){
-    if(staleSource||!onAddSelection||!selectableFiles.some(item=>item.id===file?.id)) { return undefined; }
-    return async selection=>{
-      const text=String(selection?.text||'').trim();
-      if(!text) { return; }
-      const firstLine=text.split(/\r?\n/).map(line=>line.trim()).find(Boolean)||text;
-      const randomHex=(typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():`${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`).replace(/[^a-f0-9]/gi,'').toLowerCase().slice(0,16)||'1';
-      const candidate={
-        id:`REQ-${randomHex}`,
-        customerClauseNo:'',
-        sectionPath:'',
-        title:firstLine.slice(0,60),
-        originalText:text,
-        requirementText:text,
-        metricsJson:null,
-        conditionsText:null,
-      };
-      await addSelectedClauses(file,selection,[candidate]);
-    };
-  }
   async function addSelectedClauses(file,selection,candidates){
     const rows=await onAddSelection(file,selection,candidates);
     if(aliveRef.current&&rows.length) { chooseRow(rows[0]); }
@@ -692,7 +672,6 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
             toolbar={{fileSelector:sourceSelector(emptySource.id)}}
             selectedAnchor={{projectId:project.id,fileId:emptySource.id,sourceVersion:emptySource.version,locator:{}}}
             officeUser={{id:actorId,name:personName(appState,actorId)}} showResponses={false}
-            onDirectAddSelection={directSelectionAction(emptySource)}
             onExtractSelection={selectionAction(emptySource)}/>
         </div>
         <div className="response-processing detail-business">
@@ -712,8 +691,8 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   const reparseFileId=active.sourceFileId;
   const canReparseCurrent=!staleSource&&reparseFileId&&sourceReparse?.hasSources(project.id,reparseFileId);
   const reparseBlocked=Boolean(reviewForm||candidateDirty.current||cardBusy);
-  const reparseMenuItems=canReparseCurrent?[{key:'reparse',disabled:reparseBlocked,label:'重新解析当前文件',onClick:()=>sourceReparse.open(project.id,reparseFileId)}]:[];
-  const sourceToolbar={fileSelector:sourceSelector(active.sourceFileId||active.source||'manual'),moreItems:reparseMenuItems,actions:<><UiButton className={`btn btn-sm rfq-directory-trigger ${outlineOpen?'active':''}`} aria-label="展开文档目录" title="目录" aria-expanded={outlineOpen} onClick={()=>setOutlineOpen(!outlineOpen)}><BookOpen size={14}/><span className="count-pill">{responseRows.length}</span></UiButton><ResponseCardQuery compact filters={cardFilters} draft={cardFilterDraft} sources={cardSources} disabled={cardBusy} onDraftChange={setCardFilterDraft} onApply={applyCardFilters}/></>};
+  const reparseAction=canReparseCurrent&&<UiButton className="btn btn-sm" aria-label="重新解析当前文件" title={reparseBlocked?'请先处理未保存的修改':'重新解析当前文件'} disabled={!!reparseBlocked} onClick={()=>sourceReparse.open(project.id,reparseFileId)}><RefreshCw size={14}/><span className="rfq-editor-tools-label">重新解析</span></UiButton>;
+  const sourceToolbar={fileAction:reparseAction,fileSelector:sourceSelector(active.sourceFileId||active.source||'manual'),actions:<><UiButton className={`btn btn-sm rfq-directory-trigger ${outlineOpen?'active':''}`} aria-label="展开文档目录" title="目录" aria-expanded={outlineOpen} onClick={()=>setOutlineOpen(!outlineOpen)}><BookOpen size={14}/><span>目录</span><span className="count-pill">{responseRows.length}</span></UiButton><ResponseCardQuery compact filters={cardFilters} draft={cardFilterDraft} sources={cardSources} disabled={cardBusy} onDraftChange={setCardFilterDraft} onApply={applyCardFilters}/></>};
   const selectedDirectoryRows = directoryRows.filter(row => selected.includes(row.id));
   const directoryPanel=outlineOpen && <RfqDirectory documentOutline={documentOutline?.sourceKey===craftSourceKey(activeSourceAnchor)?documentOutline:undefined} onNavigateHeading={target=>void documentOutline?.navigateHeading?.(target)} onClose={()=>setOutlineOpen(false)}><label className="detail-outline-search"><Search size={14}/><UiInput className="input" aria-label="搜索要求" placeholder="搜索条款或要求" value={query} onChange={e => setQuery(e.target.value)}/></label><UiSelect className="select" aria-label="处理状态" value={status} onChange={e => setStatus(e.target.value)}><option>全部状态</option>{Object.values(RESPONSE_STATUS_LABELS).map(v => <option key={v}>{v}</option>)}</UiSelect><RequirementOutline busy={cardBusy} getStatusLabel={row => responseStatusLabel(row, reviews)} rows={directoryRows} selectedId={active.id} onSelect={row => { chooseRow(row); setOutlineOpen(false); }} selected={selected} onCheck={(id, checked) => { setSelected(old => checked ? [...new Set([...old, id])] : old.filter(v => v !== id)); }} isCheckable={row => Boolean(canManageSource && onBatchExcludeRequirements)} checkTitle={row => canManageSource ? '可标为无需应答' : '无批量操作权限'}/><div className="detail-outline-footer"><UiCheckbox aria-label="全选当前筛选条款" title="全选当前文件中符合筛选条件的条款" checked={directoryRows.length > 0 && selectedDirectoryCount === directoryRows.length} indeterminate={selectedDirectoryCount > 0 && selectedDirectoryCount < directoryRows.length} disabled={!directoryRows.length} onChange={event => selectDirectoryRows(event.target.checked)}>全选</UiCheckbox><UiButton className="text-link" onClick={() => { setQuery(''); setStatus('全部状态'); setSection('全部章节'); setOwner('全部责任人'); setSpecial('全部要求'); }}>重置筛选</UiButton><div className="detail-outline-batch-actions">{canManageSource && onBatchExcludeRequirements && selectedDirectoryRows.length >= 1 && <UiButton className="btn btn-sm" disabled={cardBusy} onClick={() => void excludeRows(selectedDirectoryRows, '目录批量标为无需应答')}>批量标为无需应答</UiButton>}</div></div></RfqDirectory>;
   return <div className="response-page rfq-detail">
@@ -724,7 +703,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     <div className="response-workbench detail-layout rfq-splitter-layout" ref={detailLayoutRef}><Splitter style={{height:narrowWorkbench?1100:'100%'}} className="rfq-workbench-splitter" layout={narrowWorkbench?'vertical':'horizontal'} onResize={sizes=>{const total=sizes.reduce((sum,size)=>sum+size,0);if(total) { setPaneShare(sizes[0]/total*100); }}}>
       <Splitter.Panel size={paneShare+'%'} min={narrowWorkbench?280:320}><div className="detail-document-column">
 
-        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onDirectAddSelection={directSelectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })}/>
+        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })}/>
       </div></Splitter.Panel>
       <Splitter.Panel size={(100-paneShare)+'%'} min={narrowWorkbench?360:380}><div className="response-processing detail-business">{detailTabs}<div className="detail-side-content" ref={detailSideRef}>
 

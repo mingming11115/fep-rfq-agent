@@ -300,6 +300,9 @@ test('only mine scopes response navigation to the current account assignments',a
   assert.equal(filter().checked,false);
   assert.equal(title(),'Other confirmer');
   await click(node.querySelector('[aria-label="展开文档目录"]'));
+  const directoryTab=name=>[...node.querySelectorAll('.detail-outline [role="tab"]')].find(tab=>tab.textContent===name);
+  assert.equal(directoryTab('文档目录').getAttribute('aria-selected'),'true','the directory opens on the document outline by default');
+  await click(directoryTab('条款'));
   const directoryRow=label=>node.querySelector(`[aria-label="选择条款 ${label}"]`);
   await click(directoryRow('1 Other confirmer'));
   await click(filter());

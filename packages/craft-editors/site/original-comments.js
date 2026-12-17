@@ -69,7 +69,7 @@ export function createOriginalComments({frame, onStatus, onDirty, namespace='wor
     }
     if(created){active=created.id;if(!summaryOnly){editing=created.id;focusTarget=created.id;}}
     if(nativeEdit){active=nativeEdit.id;if(!summaryOnly){editing=nativeEdit.id;focusTarget=nativeEdit.id;}}
-    tools.querySelector('[data-count]').textContent=payload.notes.length+' 条批注';
+    const count=tools.querySelector('[data-count]');if(count) { count.textContent=payload.notes.length+' 条批注'; }
     formatButton?.setAttribute('aria-pressed',String(payload.formatting));
     tools.querySelectorAll('button').forEach(button=>button.disabled=false);
     if(toolbarNewButton) toolbarNewButton.disabled=!payload.editable;

@@ -16,6 +16,10 @@
 @media(min-width:768px){@container(max-width:900px){.craft-editor-and-advice{flex-direction:column}.craft-source .craft-editor-viewport{min-height:220px}.craft-annotation-sidebar.word-classic-document{flex:0 0 clamp(110px,24%,150px);max-height:150px;border-left:0;border-top:1px solid #dfe2e7}}}
 .craft-native-workspace{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
 .craft-source .review-tools{flex-shrink:0;width:100%;min-width:0}
+.craft-source .review-tools:empty{display:none}
+.craft-comments-hidden .craft-annotation-sidebar,
+.craft-comments-hidden .craft-advice-links,
+.craft-comments-hidden .original-comments{display:none}
 .craft-source .wc-tools{flex-wrap:wrap;min-height:36px;padding:3px 9px;gap:4px}
 .craft-source .wc-tools .wc-file{font-size:12px;min-width:70px}
 .craft-editor-viewport{position:relative;flex:1;min-height:360px;overflow:hidden;background:#f1f1f3}

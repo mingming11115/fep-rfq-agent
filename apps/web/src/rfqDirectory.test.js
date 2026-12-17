@@ -22,22 +22,25 @@ test('one directory preserves clause controls and navigates real headings with t
   try{
     await render(outline);
     const tab=name=>[...container.querySelectorAll('[role="tab"]')].find(node=>node.textContent===name);
-    assert.equal(tab('条款').getAttribute('aria-selected'),'true');
+    assert.equal(tab('文档目录').getAttribute('aria-selected'),'true','the directory opens on the document outline by default');
+    assert.equal(tab('条款').getAttribute('aria-selected'),'false');
     const input=container.querySelector('[aria-label="搜索要求"]');input.value='Retained filter';
-    await act(async()=>tab('文档标题').click());
-    assert.equal(tab('文档标题').getAttribute('aria-selected'),'true');
-    assert.equal(input.closest('[role="tabpanel"]').hidden,true);
+    assert.equal(input.closest('[role="tabpanel"]').hidden,true,'clause controls stay hidden until the clauses tab is chosen');
     const headings=container.querySelectorAll('[data-document-heading]');assert.equal(headings.length,2);
     await act(async()=>headings[1].click());
     assert.deepEqual(navigated,[{document:'file-session',revision:3,index:1}]);
     await act(async()=>tab('条款').click());
+    assert.equal(tab('条款').getAttribute('aria-selected'),'true');
+    assert.equal(tab('文档目录').getAttribute('aria-selected'),'false');
     assert.equal(container.querySelector('[aria-label="搜索要求"]'),input);
+    assert.equal(input.closest('[role="tabpanel"]').hidden,false);
     assert.equal(input.value,'Retained filter');assert.match(input.closest('[role="tabpanel"]').textContent,/批量确认 2/);
-    await act(async()=>tab('文档标题').click());
-    await render({...outline,items:[]});assert.match(container.textContent,/没有可导航的文档标题/);
-    await render({supported:true,ready:false,items:[]});assert.match(container.textContent,/正在读取文档标题/);
+    await act(async()=>tab('文档目录').click());
+    assert.equal(input.closest('[role="tabpanel"]').hidden,true);
+    await render({...outline,items:[]});assert.match(container.textContent,/没有可导航的文档目录/);
+    await render({supported:true,ready:false,items:[]});assert.match(container.textContent,/正在读取文档目录/);
     assert.equal(container.querySelectorAll('[data-document-heading]').length,0);
-    await render({supported:false,ready:true,items:[]});assert.match(container.textContent,/当前文件不提供文档标题/);
+    await render({supported:false,ready:true,items:[]});assert.match(container.textContent,/当前文件不提供文档目录/);
     await act(async()=>container.querySelector('[aria-label="关闭文档目录"]').click());assert.equal(closed,1);
   }finally{await act(async()=>root.unmount());await window.happyDOM.cancelAsync();}
 });

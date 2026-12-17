@@ -75,10 +75,20 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     // Vite's public directory does not resolve a directory URL to its index:
     // it returns the RFQ SPA shell, which never sends the editor ready message.
     assert.equal(new URL(frame.src).pathname,'/craft-editors/wordcraft-classic/index.html');
-    assert.equal(container.querySelector('[data-count]')?.textContent,'0 条批注');
+    assert.equal(container.querySelector('.review-tools [data-count]'),null,'the margin-comment summary and arrows are removed');
+    assert.equal(container.querySelector('.review-tools [aria-label="上一条批注"]'),null);
+    assert.equal(container.querySelector('.review-tools [aria-label="下一条批注"]'),null);
     assert.equal(Boolean(container.querySelector('.office-savebar')),false,'the bottom file operation row is removed');
     for(const label of ['重开保存稿','原件','批阅版','保存原文'])assert.ok(![...container.querySelectorAll('button')].some(button=>button.textContent===label),label);
     const header=container.querySelector('[aria-label="文档工具栏"]');assert.ok(header);
+    const hideComments=container.querySelector('[aria-label="隐藏批注"]');assert.ok(hideComments,'the toolbar exposes a hide-comments toggle');
+    await act(async()=>{hideComments.click();});
+    assert.ok(container.querySelector('.office-source').classList.contains('craft-comments-hidden'));
+    const showComments=container.querySelector('[aria-label="显示批注"]');assert.ok(showComments);
+    assert.equal(showComments.getAttribute('aria-pressed'),'true');
+    await act(async()=>{showComments.click();});
+    assert.ok(!container.querySelector('.office-source').classList.contains('craft-comments-hidden'));
+    assert.ok(container.querySelector('[aria-label="隐藏批注"]'));
     assert.equal(header.querySelectorAll('[aria-label="应答来源文件"]').length,1);
     assert.ok(!header.textContent.includes('real.docx'),'the native file title does not duplicate the selected source');
     assert.match(header.textContent,/V1/);
