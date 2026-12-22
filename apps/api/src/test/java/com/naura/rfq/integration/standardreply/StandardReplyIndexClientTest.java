@@ -218,6 +218,19 @@ class StandardReplyIndexClientTest {
     }
 
     @Test
+    void searchScoreAcceptsSimilarityAliasAndNormalizesHundredScale() throws Exception {
+        replies = List.of(new Reply(200, """
+            {"hits":[{"source_id":"R1","score":87.5,"fields":{"record_version":1}},
+                      {"source_id":"R2","similarity":0.42,"fields":{"record_version":1}}],
+             "index_version":1}
+            """));
+        var found = client.search(BU, false, "query", List.of("R1", "R2"));
+        assertThat(found.hits()).containsExactly(
+                new StandardReplyIndexClient.SearchHit("R1", 1, 0.875),
+                new StandardReplyIndexClient.SearchHit("R2", 1, 0.42));
+    }
+
+    @Test
     void configMissingAtJobStageIsRepairedWithDatasetConfigOnResubmission() throws Exception {
         replies = List.of(
             new Reply(202, "{\"job_id\":\"job-1\",\"job_status\":\"pending\",\"accepted_count\":1,\"rejected_count\":0}"),
@@ -257,7 +270,7 @@ class StandardReplyIndexClientTest {
             {"hits":[{"source_id":"OTHER","fields":{"record_version":1}}]}
             """));
         var found = client.search(BU, false, "设备定位精度 ≤ 5 μm", List.of("R1"));
-        assertThat(found.hits()).containsExactly(new StandardReplyIndexClient.SearchHit("R1", 2));
+        assertThat(found.hits()).containsExactly(new StandardReplyIndexClient.SearchHit("R1", 2, 0.02));
         assertThat(found.requestId()).isEqualTo("req-1");
         assertThat(requests.get(0).path()).isEqualTo("/api/v1/semantic-datasets/" + DATASET + ":search");
         var body = json.readTree(requests.get(0).body());

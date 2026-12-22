@@ -91,7 +91,11 @@ class RequirementMatchIntegrationTest {
         String body = jdbc.queryForObject("select requirement_text from requirement where id=?", String.class, requirement);
         for (String source : List.of(a, b)) {
             var clause = json.createObjectNode().put("documentId", source).put("status", "已发布")
-                    .put("validity", "有效").put("requirement", body).put("answer", source);
+                    .put("validity", "有效").put("requirement", body).put("originalText", "原件要求：" + body)
+                    .put("requirementAnchor", "main:body/12/r4/c2/0").put("answerAnchor", "answer:body/12/r4/c3/0")
+                    .put("answer", source);
+            clause.putObject("scoreDetail").put("semantic", 0.9).put("lexical", 0.8).put("final", 0.88);
+            clause.putArray("diffFlags").add("NUMERIC_DIFF");
             jdbc.update("""
                     insert into `history-rfq-record`(bu_id,id,version,scope,payload) values (?,?,1,'BU共享',?)
                     """, f.bu(), source + "-CLAUSE", clause.toString());
@@ -116,6 +120,10 @@ class RequirementMatchIntegrationTest {
         var result = detail(f, requirement, firstId).at("/result/stages/history_rfq/candidates");
         assertThat(result.size()).isEqualTo(1);
         assertThat(result.get(0).path("documentId").asText()).isEqualTo(a);
+        assertThat(result.get(0).path("originalText").asText()).isEqualTo("原件要求：" + body);
+        assertThat(result.get(0).path("requirementAnchor").asText()).isEqualTo("main:body/12/r4/c2/0");
+        assertThat(result.get(0).at("/scoreDetail/final").asDouble()).isEqualTo(0.88);
+        assertThat(result.get(0).at("/diffFlags/0").asText()).isEqualTo("NUMERIC_DIFF");
         verify(index).search(eq(f.bu()), eq(true), anyString(), eq(List.of(a + "-CLAUSE")));
         verify(index, never()).search(eq(f.bu()), eq(false), anyString(), anyList());
 
