@@ -1,11 +1,14 @@
 package com.naura.rfq.storage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.naura.rfq.common.exception.BusinessException;
 import com.naura.rfq.config.properties.OfficeProperties;
 import jakarta.annotation.PostConstruct;
 import java.nio.file.*;
 import java.security.MessageDigest;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.Optional;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,6 +63,64 @@ public class OfficeFileStore {
         return root.resolve(id);
     }
     public Path file(Document doc, boolean original) { return directory(doc.id()).resolve(original ? "original" : "review-" + doc.revision()); }
+
+    /**
+     * 按来源文件（CustomerDocument.id）定位该项目、该文件、该来源版本下最新的 Craft 批阅稿。
+     * 扫描根目录下所有合法 UUID 子目录的 metadata.json，按 savedAt / revision 降序取最新一条。
+     * 元数据损坏的目录直接跳过，避免单个脏目录影响整次快照提交。
+     */
+    public Optional<Document> findLatestBySource(String projectId, String fileId, String sourceVersion) {
+        if (projectId == null || fileId == null) { return Optional.empty(); }
+        try (var stream = Files.list(root)) {
+            return stream.filter(Files::isDirectory)
+                    .map(path -> path.getFileName().toString())
+                    .filter(name -> name.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                    .map(name -> {
+                        try { return json.readValue(directory(name).resolve("metadata.json").toFile(), Document.class); }
+                        catch (Exception e) { return null; }
+                    })
+                    .filter(java.util.Objects::nonNull)
+                    .filter(doc -> projectId.equals(doc.projectId()) && fileId.equals(doc.fileId()))
+                    .filter(doc -> sourceVersion == null || sameSourceVersion(sourceVersion, doc.sourceVersion()))
+                    // savedAt 为 ISO-8601 字符串，字典序即时间序；同一来源重开会生成新 UUID，需按保存时间再按修订号取最新。
+                    .max(Comparator.comparing(Document::savedAt, Comparator.nullsFirst(Comparator.naturalOrder()))
+                            .thenComparingLong(Document::revision));
+        } catch (java.io.IOException e) {
+            log.error("扫描 Craft 批阅稿目录失败 errorType={}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /** 兼容 "1" / "V1" / "v1.0" / "V1.0" 等常见版本字符串写法。 */
+    private static boolean sameSourceVersion(String expected, String actual) {
+        if (expected.equals(actual)) { return true; }
+        if (actual == null) { return false; }
+        return normalizeVersion(expected).equals(normalizeVersion(actual));
+    }
+
+    private static String normalizeVersion(String value) {
+        String trimmed = value.trim().toUpperCase(java.util.Locale.ROOT);
+        if (trimmed.startsWith("V")) { trimmed = trimmed.substring(1); }
+        if (trimmed.endsWith(".0")) { trimmed = trimmed.substring(0, trimmed.length() - 2); }
+        return trimmed;
+    }
+
+    /** 返回指定文档、指定修订号的不可变批阅稿文件路径 review-{revision}。 */
+    public Path reviewFile(String id, long revision) { return directory(id).resolve("review-" + revision); }
+
+    /** 读取锁定批阅稿字节；expectedDigest 非空时校验 SHA-256，缺失或校验失败抛 409。 */
+    public byte[] readReviewBytes(String id, long revision, String expectedDigest) {
+        Path target = reviewFile(id, revision);
+        byte[] bytes;
+        try { bytes = Files.readAllBytes(target); }
+        catch (java.io.IOException e) {
+            throw new BusinessException(409, "已锁定的 Word 批阅稿缺失或已损坏，请重新提交审批");
+        }
+        if (expectedDigest != null && !expectedDigest.isBlank() && !expectedDigest.equals(hash(bytes))) {
+            throw new BusinessException(409, "已锁定的 Word 批阅稿缺失或已损坏，请重新提交审批");
+        }
+        return bytes;
+    }
     public void create(Document doc, byte[] content) throws java.io.IOException {
         create(doc, content, content);
     }

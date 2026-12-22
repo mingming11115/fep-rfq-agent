@@ -2,13 +2,16 @@ package com.naura.rfq.controller;
 
 import com.naura.rfq.common.api.ApiResponse;
 import com.naura.rfq.config.properties.OfficeProperties;
+import com.naura.rfq.integration.export.AnnotatedOriginal;
 import com.naura.rfq.service.OfficeDocumentService;
 import com.naura.rfq.storage.OfficeFileStore;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import org.springframework.web.bind.annotation.RequestBody;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
@@ -112,6 +115,62 @@ public class CraftDocumentController {
             return metadata(service.saveCraftReview(id, access, revision, bytes));
         } catch (Exception exception) {
             log.error("Request failed in save", exception);
+            throw exception;
+        }
+    }
+
+    public record SyncAnswerItem(String anchor, String quote, String conclusion, String remark, boolean indexedWordSource) {}
+    public record SyncAnswersRequest(List<SyncAnswerItem> answers) {}
+    public record ReadAnswerItem(String id, String anchor, String quote) {}
+    public record ReadAnswersRequest(List<ReadAnswerItem> items) {}
+
+    /** @deprecated 左侧 Word 批阅稿为唯一正文，前端已不再回读；仅保留一轮兼容历史客户端。 */
+    @Deprecated
+    @PostMapping("/documents/{id}/read-answers")
+    public ResponseEntity<?> readAnswers(@PathVariable String id,
+                                         @RequestHeader(value = "X-Craft-Access", required = false) String access,
+                                         @RequestBody(required = false) ReadAnswersRequest body) throws IOException {
+        try {
+            store.authorize(id, access);
+            List<OfficeDocumentService.AnswerQuery> items = body == null || body.items() == null ? List.of()
+                    : body.items().stream().filter(item -> item != null)
+                            .map(item -> new OfficeDocumentService.AnswerQuery(item.id(), item.anchor(), item.quote()))
+                            .toList();
+            return ResponseEntity.ok().header("Cache-Control", "no-store")
+                    .body(ApiResponse.success(service.readCraftAnswers(id, access, items)));
+        } catch (Exception exception) {
+            log.error("Request failed in readAnswers", exception);
+            throw exception;
+        }
+    }
+
+    @PostMapping("/documents/{id}/sync-answers")
+    public ResponseEntity<?> syncAnswers(@PathVariable String id,
+                                         @RequestHeader(value = "X-Craft-Access", required = false) String access,
+                                         @RequestBody(required = false) SyncAnswersRequest body) throws IOException {
+        try {
+            store.authorize(id, access);
+            List<SyncAnswerItem> items = body == null || body.answers() == null ? List.of() : body.answers();
+            List<AnnotatedOriginal.Note> notes = items.stream()
+                    // 单选语义：结论被清空/改为待确认时也要保留这条 note（带锚点），让后端清掉上一次回填的应答；
+                    // 只丢弃既无锚点又无结论的无效行。
+                    .filter(item -> item != null && ((item.conclusion() != null && !item.conclusion().isBlank())
+                            || (item.anchor() != null && !item.anchor().isBlank())))
+                    .map(item -> {
+                        String conclusion = item.conclusion() == null ? "" : item.conclusion().strip();
+                        String remark = item.remark() == null ? "" : item.remark().strip();
+                        String text = remark.isEmpty() ? conclusion : conclusion + "：" + remark;
+                        return new AnnotatedOriginal.Note(
+                                item.anchor() == null ? "" : item.anchor(),
+                                item.quote() == null ? "" : item.quote(),
+                                text,
+                                conclusion,
+                                remark,
+                                item.indexedWordSource());
+                    }).toList();
+            return metadata(service.syncCraftAnswers(id, access, notes));
+        } catch (Exception exception) {
+            log.error("Request failed in syncAnswers", exception);
             throw exception;
         }
     }
