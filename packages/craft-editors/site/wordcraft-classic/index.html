@@ -12,6 +12,14 @@
   </style>
 <link rel="icon" href="data:,">
 <script type="module">
+// 保留 WebGL 绘制缓冲，供宿主页面在热切换文档字节流的几十毫秒内冻结上一帧，消除滚动跳动。
+const origGetContext=HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext=function(type,attrs){
+  if(type==='webgl'||type==='webgl2'||type==='experimental-webgl'){
+    return origGetContext.call(this,type,{...(attrs||{}),preserveDrawingBuffer:true});
+  }
+  return origGetContext.call(this,type,attrs);
+};
 try {
   const {default:init}=await import('./wordcraft-classic.js');
   await init({module_or_path:'./wordcraft-classic_bg.wasm'});
