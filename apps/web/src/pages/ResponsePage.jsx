@@ -32,7 +32,7 @@ import {assertCapabilityProcess} from '../modelProcessDomain';
 import {getSourceUploadRoute} from '../navigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Search, RefreshCw, ArrowRight, Check, ChevronLeft, ChevronRight, ChevronDown, FileText, BookOpen, AlertCircle, LoaderCircle, ExternalLink, Plus, Save, Send, X, Filter, CheckCircle2, MoreHorizontal, Eye, EyeOff, Trash2 } from "../components/icons";
+import { Search, RefreshCw, ArrowRight, Check, ChevronLeft, ChevronRight, ChevronDown, CornerUpLeft, FileText, BookOpen, AlertCircle, LoaderCircle, ExternalLink, Plus, Save, Send, X, Filter, CheckCircle2, MoreHorizontal, Eye, EyeOff, Trash2 } from "../components/icons";
 import { Modal, Drawer, StatusBadge, EmptyState } from '../components/ui';
 import { applyRequirementEdit, confirmationValidation, mergeAnswerConditions, RESPONSE_CONCLUSIONS } from '../domain';
 import { answerRemark, singleLineReply } from '../responseFields';
@@ -42,6 +42,7 @@ import './response-page.css';
 import { sectionLabel } from '../documentStructure';
 import AssessmentPanel from '../components/AssessmentPanel';
 import RequirementMatchPanel from '../components/RequirementMatchPanel';
+import HistoryOriginalPreview from '../components/HistoryOriginalPreview';
 import { buildResponseAdvice } from '../responseAdvice';
 import { matchingSuggestion } from '../responseRecommendation';
 import InlineReviewSurface from '../components/InlineReviewSurface';
@@ -92,7 +93,7 @@ function Notice({ children, warning = false, loading = false }) {
 function Field({ label, required, children, wide }) { return <label className={`field ${wide ? 'response-wide' : ''}`}><span>{required && <i className="response-required">*</i>}{label}</span>{children}</label>; }
 function Description({ rows }) { return <dl className="response-description">{rows.map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd>{value || '—'}</dd></React.Fragment>)}</dl>; }
 
-export function ResponsePage({ detailPanels = {}, project, requirements = [], reviews = [], onUpdateRequirement, onDeleteExtractedRequirement, onAddSelection, onConfirm, onDeviation, onCreateReview, onUpdateReview, onConfirmReviewed, toast, navigate, actorRole, focusedRequirementId, route, appState,onAppUpdate,onPersonnelAction,onAssignConfirmation,actorId,canBusinessAction,onAdoptReview,onSubmitRequirement,onAnalysisRun,sourceReparse, logEvent = () => {} }) {
+export function ResponsePage({ detailPanels = {}, project, requirements = [], reviews = [], onUpdateRequirement, onDeleteExtractedRequirement, onMergeRequirements, onBatchExcludeRequirements, onAddSelection, onConfirm, onDeviation, onCreateReview, onUpdateReview, onConfirmReviewed, toast, navigate, actorRole, focusedRequirementId, route, appState,onAppUpdate,onPersonnelAction,onAssignConfirmation,actorId,canBusinessAction,onAdoptReview,onSubmitRequirement,onAnalysisRun,sourceReparse, logEvent = () => {} }) {
   const screens = Grid.useBreakpoint();
   const narrowWorkbench = !screens.md;
   const mentionPeople = useMemo(() => Object.values(appState.accountsById || {}).filter(person => person.enabled !== false && canAccessProject(appState, person.id, project.id)), [appState, project.id]);
@@ -141,7 +142,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     });
   }
   useEffect(() => { setDetailTab(detailSection(route?.page)); }, [route?.page]);
-  const [processTab,setProcessTab]=useState('差距与应答'),[showResponses,setShowResponses]=useState(false);
+  const [processTab,setProcessTab]=useState('差距与应答'),[showResponses,setShowResponses]=useState(true);
   useEffect(() => { if (!(detailTab === 'activity' && activeCommentId)) { detailSideRef.current?.scrollTo({ top: 0 }); } }, [detailTab]);
   const [rightTab, setRightTab] = useState(initialRow?.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(initialRow?.matchLevel) ? 'capability' : 'standard');
   const [candidateIndex, setCandidateIndex] = useState(0);
@@ -156,6 +157,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   const [adoption, setAdoption] = useState(null);
   const [matchChoice, setMatchChoice] = useState(null);
   const [matchState, setMatchState] = useState(null);
+  const [sourcePreview, setSourcePreview] = useState(null);
   const prefilledRun = useRef(null);
   const [reviewForm, setReviewForm] = useState(null);
   const [inlineReviewId, setInlineReviewId] = useState(null), [inlineReviewAction,setInlineReviewAction] = useState(null);
@@ -167,7 +169,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   const [queueDone, setQueueDone] = useState(false);
   const [cardBusy, setCardBusy] = useState(false);
   const cardRef = useRef(null), cardBusyRef = useRef(false), aliveRef = useRef(true), cardAnimation = useRef(null);
-  const cardTitleRef = useRef(null);
+  const cardTitleRef = useRef(null), editorHandleRef = useRef(null);
   useContentTransition(detailSideRef, detailTab, { kind:'tab',position:['response','activity'].indexOf(detailTab) });
   useContentTransition(cardTitleRef, active?.id, { kind: 'clause-title', enabled: !cardBusy });
   useEffect(() => { cardRef.current?.querySelector('.response-editor-body')?.scrollTo({ top: 0 }); }, [active?.id]);
@@ -474,6 +476,14 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     if (issues.length) { setError(issues.join('；')); setModal('confirmation-validation'); return; }
     if (conflicted) { setModal('conflict'); return; }
     cardBusyRef.current = true; setCardBusy(true); setError('');
+    if (editorHandleRef.current?.isDirty?.()) {
+      const savedDoc = await editorHandleRef.current.saveIfDirty();
+      if (!savedDoc) {
+        cardBusyRef.current = false; setCardBusy(false);
+        setError('左侧 Word 文档尚未保存成功，请先保存文档后再确认本条。');
+        return;
+      }
+    }
     const nextId = nextResponseCard(cardRows, active.id, deferredCards)?.id;
     if (dirty && databaseBacked) { return finishConfirmation(active, nextId, form); }
     if (dirty) {
@@ -483,8 +493,13 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
       setForm(expected); clearDirty(); setPendingConfirmation({ id: active.id, expected, nextId });
     } else { finishConfirmation(active, nextId); }
   }
-  async function batchConfirm() {
-    if (cardBusyRef.current || !batchTargets.length) { return; }
+  async function batchConfirmRows(rowsToConfirm) {
+    const targets = (rowsToConfirm || []).filter(canBatchConfirmRow);
+    const blockedCount = (rowsToConfirm || []).length - targets.length;
+    if (cardBusyRef.current || !targets.length) {
+      if (!targets.length && blockedCount > 0) { toast('所选条款当前账号均无确认权限', 'warning'); }
+      return;
+    }
     const draft = dirtyRef.current ? form : null;
     cardBusyRef.current = true;
     setCardBusy(true);
@@ -492,15 +507,15 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     try {
       const results = [];
       const confirmed = new Set();
-      for (const row of batchTargets) {
-        const patch = { ...(row.id === active.id && draft ? draft : {}), conclusion: 'Comply' };
+      for (const row of targets) {
+        const patch = { ...(row.id === active?.id && draft ? draft : {}), conclusion: 'Comply' };
         try {
           if (await onConfirm(row.id, row.version || 1, patch) === false) {
             throw new Error('确认未通过，请核对条目状态和关联事项后重试');
           }
           confirmed.add(row.id);
           results.push({ ...row, status: '已确认', conclusion: 'Comply', result: '确认成功', message: '已按 Comply 确认' });
-          if (row.id === active.id && draft) { clearDirty(); }
+          if (row.id === active?.id && draft) { clearDirty(); }
         } catch (error) {
           results.push({ ...row, result: '确认失败', message: error.message || '本条确认失败，请重试' });
         }
@@ -508,8 +523,57 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
       if (!aliveRef.current) { return; }
       setBatchResults(results);
       setSelected(old => old.filter(id => !confirmed.has(id)));
-      addActivity('批量确认结果', `明确选择 ${results.length} 条，按 Comply 成功 ${confirmed.size} 条${batchBlockedCount ? `，跳过 ${batchBlockedCount} 条无确认权限条款` : ''}`);
+      addActivity('批量确认结果', `明确选择 ${results.length} 条，按 Comply 成功 ${confirmed.size} 条${blockedCount ? `，跳过 ${blockedCount} 条无确认权限条款` : ''}`);
       setModal('batch-result');
+    } finally {
+      cardBusyRef.current = false;
+      if (aliveRef.current) { setCardBusy(false); }
+    }
+  }
+  async function batchConfirm() {
+    return batchConfirmRows(selectedRows);
+  }
+  async function copyToClipboard(text) {
+    if (!text) { return; }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast('已复制内容，可直接粘贴到左侧 Word（Ctrl+V）');
+        return;
+      }
+    } catch (cause) { console.error('写入剪贴板失败', cause); }
+    toast('当前浏览器未开放剪贴板权限，请手动选中复制', 'warning');
+  }
+  async function mergeRows(rowsToMerge) {
+    if (cardBusyRef.current || !onMergeRequirements || !canManageSource || !Array.isArray(rowsToMerge) || rowsToMerge.length < 2) { return false; }
+    const hasOpenReview = rowsToMerge.some(item => reviews.some(r => r.requirementId === item.id && r.kind !== 'deviation' && !['已关闭', '已取消'].includes(r.status)));
+    if (hasOpenReview) { toast('所选条款中存在进行中的评审，请先结束评审后再合并', 'warning'); return false; }
+    cardBusyRef.current = true;
+    setCardBusy(true);
+    try {
+      const merged = await onMergeRequirements(rowsToMerge);
+      if (merged && aliveRef.current) {
+        const mergedIds = new Set(rowsToMerge.map(item => item.id));
+        setSelected(old => old.filter(id => !mergedIds.has(id)));
+        hydrate(merged);
+      }
+      return Boolean(merged);
+    } finally {
+      cardBusyRef.current = false;
+      if (aliveRef.current) { setCardBusy(false); }
+    }
+  }
+  async function excludeRows(rowsToExclude, reason = '标记为无需应答') {
+    if (cardBusyRef.current || !onBatchExcludeRequirements || !canManageSource || !Array.isArray(rowsToExclude) || !rowsToExclude.length) { return false; }
+    cardBusyRef.current = true;
+    setCardBusy(true);
+    try {
+      const removed = await onBatchExcludeRequirements(rowsToExclude, reason);
+      if (removed.length && aliveRef.current) {
+        const removedSet = new Set(removed);
+        setSelected(old => old.filter(id => !removedSet.has(id)));
+      }
+      return removed.length > 0;
     } finally {
       cardBusyRef.current = false;
       if (aliveRef.current) { setCardBusy(false); }
@@ -604,9 +668,77 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     if(staleSource||!selectableFiles.some(item=>item.id===file?.id)) { return undefined; }
     return selection=>guardedDetail(()=>setSelectionDraft({projectId:project.id,file,selection}));
   }
+  function directSelectionAction(file){
+    if(staleSource||!onAddSelection||!selectableFiles.some(item=>item.id===file?.id)) { return undefined; }
+    return async selection=>{
+      const text=String(selection?.text||'').trim();
+      if(!text) { return; }
+      const firstLine=text.split(/\r?\n/).map(line=>line.trim()).find(Boolean)||text;
+      const randomHex=(typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():`${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`).replace(/[^a-f0-9]/gi,'').toLowerCase().slice(0,16)||'1';
+      const candidate={
+        id:`REQ-${randomHex}`,
+        customerClauseNo:'',
+        sectionPath:'',
+        title:firstLine.slice(0,60),
+        originalText:text,
+        requirementText:text,
+        metricsJson:null,
+        conditionsText:null,
+      };
+      await addSelectedClauses(file,selection,[candidate]);
+    };
+  }
   async function addSelectedClauses(file,selection,candidates){
     const rows=await onAddSelection(file,selection,candidates);
     if(aliveRef.current&&rows.length) { chooseRow(rows[0]); }
+  }
+  const canEditWordBody = !staleSource && actorRole !== '最终审批人' && (canManageSource || canEdit || canConfirm);
+  const activePaneIndex = active ? paneRows.findIndex(item => item.id === active.id) : -1;
+  const prevSameFileRow = activePaneIndex > 0 ? paneRows[activePaneIndex - 1] : null;
+  const myNextPending = myRequirements.find(row => row.id !== active?.id && row.status !== '已确认') || myRequirements.find(row => row.id !== active?.id);
+  const shortcutRef = useRef({});
+  shortcutRef.current = {
+    enabled: detailTab === 'response' && Boolean(cardVisible) && !modal && !reviewForm && !inlineReviewId && !selectionDraft && !deleteTarget && !cardBusy,
+    canQuickConfirm: Boolean(canConfirm && !confirmedLocked && !active?.pendingReviewProposal && ['SR', '技术'].includes(actorRole)),
+    browseCard,
+    beginConfirm,
+  };
+  useEffect(() => {
+    const onKeyDown = event => {
+      const current = shortcutRef.current;
+      if (!current.enabled) { return; }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === 'ArrowUp') {
+        event.preventDefault();
+        current.browseCard(-1);
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === 'ArrowDown') {
+        event.preventDefault();
+        current.browseCard(1);
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && current.canQuickConfirm) {
+        event.preventDefault();
+        current.beginConfirm();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  function handleSelectionBatchAction(kind, matchedRows) {
+    if (!Array.isArray(matchedRows) || !matchedRows.length) { return; }
+    if (kind === 'merge') { void mergeRows(matchedRows); }
+    else if (kind === 'confirm') { void batchConfirmRows(matchedRows); }
+    else if (kind === 'exclude') { void excludeRows(matchedRows, '文档框选标为无需应答'); }
+  }
+  function handleClauseQuickAction(kind) {
+    if (!active) { return; }
+    if (kind === 'confirm') { beginConfirm(); }
+    else if (kind === 'merge-prev' && prevSameFileRow) { void mergeRows([prevSameFileRow, active]); }
+    else if (kind === 'exclude') {
+      if (onBatchExcludeRequirements) { void excludeRows([active], '页边标为无需应答'); }
+      else if (onDeleteExtractedRequirement) { setDeleteTarget(active); }
+    }
   }
   const selectionDialog=selectionDraft?.projectId===project.id&&<SelectionExtractionDialog
     file={selectionDraft.file} selection={selectionDraft.selection} onSave={addSelectedClauses}
@@ -651,10 +783,11 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
       {emptySource.status==='失败'&&<Notice warning>资料解析失败：{emptySource.error||emptySource.name}</Notice>}
       <div className="detail-layout">
         <div className="detail-document-column">
-          <SourceDocumentPane file={emptySource} rows={[]} canManageOffice={canManageSource}
+          <SourceDocumentPane file={emptySource} rows={[]} canManageOffice={canManageSource} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef}
             toolbar={{fileSelector:sourceSelector(emptySource.id)}}
             selectedAnchor={{projectId:project.id,fileId:emptySource.id,sourceVersion:emptySource.version,locator:{}}}
             officeUser={{id:actorId,name:personName(appState,actorId)}} showResponses={false}
+            onDirectAddSelection={directSelectionAction(emptySource)}
             onExtractSelection={selectionAction(emptySource)}/>
         </div>
         <div className="response-processing detail-business">
@@ -678,7 +811,8 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     title={reparseBlocked?'请先处理未保存的修改':'重新解析当前文件'} disabled={!!reparseBlocked}
     onClick={()=>sourceReparse.open(project.id,reparseFileId)}><RefreshCw size={14}/><span className="rfq-editor-tools-label">重新解析</span></UiButton>;
   const sourceToolbar={fileAction:reparseAction,fileSelector:sourceSelector(active.sourceFileId||active.source||'manual'),actions:<><UiButton className={`btn btn-sm rfq-directory-trigger ${outlineOpen?'active':''}`} aria-label="展开文档目录" title="目录" aria-expanded={outlineOpen} onClick={()=>setOutlineOpen(!outlineOpen)}><BookOpen size={14}/><span className="count-pill">{responseRows.length}</span></UiButton><ResponseCardQuery compact filters={cardFilters} draft={cardFilterDraft} sources={cardSources} disabled={cardBusy} onDraftChange={setCardFilterDraft} onApply={applyCardFilters}/><UiButton className={`btn btn-sm rfq-response-toggle ${showResponses?'active':''}`} aria-label="应答标注" title={showResponses?'隐藏应答标注':'显示应答标注'} aria-pressed={showResponses} onClick={()=>setShowResponses(!showResponses)}>{showResponses?<Eye size={14}/>:<EyeOff size={14}/>}</UiButton></>};
-  const directoryPanel=outlineOpen && <RfqDirectory documentOutline={documentOutline?.sourceKey===craftSourceKey(activeSourceAnchor)?documentOutline:undefined} onNavigateHeading={target=>void documentOutline?.navigateHeading?.(target)} onClose={()=>setOutlineOpen(false)}><label className="detail-outline-search"><Search size={14}/><UiInput className="input" aria-label="搜索要求" placeholder="搜索条款或要求" value={query} onChange={e => setQuery(e.target.value)}/></label><UiSelect className="select" aria-label="处理状态" value={status} onChange={e => setStatus(e.target.value)}><option>全部状态</option>{Object.values(RESPONSE_STATUS_LABELS).map(v => <option key={v}>{v}</option>)}</UiSelect><RequirementOutline getStatusLabel={row => responseStatusLabel(row, reviews)} rows={directoryRows} selectedId={active.id} onSelect={row => { chooseRow(row); setOutlineOpen(false); }} selected={selected} onCheck={(id, checked) => { const row = directoryRows.find(item => item.id === id); if (checked && !canBatchConfirmRow(row)) { toast(`当前账号不是「${row?.title || '该条款'}」的确认人：${confirmationOwner(row)}`); return; } setSelected(old => checked ? [...new Set([...old, id])] : old.filter(v => v !== id)); }} isCheckable={canBatchConfirmRow} checkTitle={row => canBatchConfirmRow(row) ? '可批量确认' : `不能批量确认：确认责任人 ${confirmationOwner(row)}`}/><div className="detail-outline-footer"><UiCheckbox aria-label="全选当前筛选条款" title="全选当前文件中符合筛选条件的条款" checked={directoryRows.length > 0 && selectedDirectoryCount === directoryRows.length} indeterminate={selectedDirectoryCount > 0 && selectedDirectoryCount < directoryRows.length} disabled={!directoryRows.length} onChange={event => selectDirectoryRows(event.target.checked)}>全选</UiCheckbox><UiButton className="text-link" onClick={() => { setQuery(''); setStatus('全部状态'); setSection('全部章节'); setOwner('全部责任人'); setSpecial('全部要求'); }}>重置筛选</UiButton><UiButton className="btn btn-sm" disabled={!batchTargets.length || cardBusy} title={batchBlockedCount ? `已跳过 ${batchBlockedCount} 条当前账号无确认权限的条款` : '批量确认已勾选条款'} onClick={batchConfirm}>批量确认 {batchTargets.length || ''}</UiButton></div></RfqDirectory>;
+  const selectedDirectoryRows = directoryRows.filter(row => selected.includes(row.id));
+  const directoryPanel=outlineOpen && <RfqDirectory documentOutline={documentOutline?.sourceKey===craftSourceKey(activeSourceAnchor)?documentOutline:undefined} onNavigateHeading={target=>void documentOutline?.navigateHeading?.(target)} onClose={()=>setOutlineOpen(false)}><label className="detail-outline-search"><Search size={14}/><UiInput className="input" aria-label="搜索要求" placeholder="搜索条款或要求" value={query} onChange={e => setQuery(e.target.value)}/></label><UiSelect className="select" aria-label="处理状态" value={status} onChange={e => setStatus(e.target.value)}><option>全部状态</option>{Object.values(RESPONSE_STATUS_LABELS).map(v => <option key={v}>{v}</option>)}</UiSelect><RequirementOutline busy={cardBusy} getStatusLabel={row => responseStatusLabel(row, reviews)} rows={directoryRows} selectedId={active.id} onSelect={row => { chooseRow(row); setOutlineOpen(false); }} selected={selected} onCheck={(id, checked) => { const row = directoryRows.find(item => item.id === id); if (checked && !canBatchConfirmRow(row) && !canManageSource) { toast(`当前账号不是「${row?.title || '该条款'}」的确认人：${confirmationOwner(row)}`); return; } setSelected(old => checked ? [...new Set([...old, id])] : old.filter(v => v !== id)); }} isCheckable={row => canBatchConfirmRow(row) || Boolean(canManageSource && (onMergeRequirements || onBatchExcludeRequirements))} checkTitle={row => canBatchConfirmRow(row) ? '可批量确认或合并' : canManageSource ? '可勾选用于合并或标为无需应答' : `不能批量确认：确认责任人 ${confirmationOwner(row)}`} onConfirmSection={items => void batchConfirmRows(items)} onMergeSection={canManageSource && onMergeRequirements ? items => void mergeRows(items) : undefined}/><div className="detail-outline-footer"><UiCheckbox aria-label="全选当前筛选条款" title="全选当前文件中符合筛选条件的条款" checked={directoryRows.length > 0 && selectedDirectoryCount === directoryRows.length} indeterminate={selectedDirectoryCount > 0 && selectedDirectoryCount < directoryRows.length} disabled={!directoryRows.length} onChange={event => selectDirectoryRows(event.target.checked)}>全选</UiCheckbox><UiButton className="text-link" onClick={() => { setQuery(''); setStatus('全部状态'); setSection('全部章节'); setOwner('全部责任人'); setSpecial('全部要求'); }}>重置筛选</UiButton><div className="detail-outline-batch-actions">{canManageSource && onMergeRequirements && selectedDirectoryRows.length >= 2 && <UiButton className="btn btn-sm" disabled={cardBusy} onClick={() => void mergeRows(selectedDirectoryRows)}>合并 {selectedDirectoryRows.length}</UiButton>}{canManageSource && onBatchExcludeRequirements && selectedDirectoryRows.length >= 1 && <UiButton className="btn btn-sm" disabled={cardBusy} onClick={() => void excludeRows(selectedDirectoryRows, '目录批量标为无需应答')}>无需应答</UiButton>}<UiButton className="btn btn-sm" disabled={!batchTargets.length || cardBusy} title={batchBlockedCount ? `已跳过 ${batchBlockedCount} 条当前账号无确认权限的条款` : '批量确认已勾选条款'} onClick={batchConfirm}>批量确认 {batchTargets.length || ''}</UiButton></div></div></RfqDirectory>;
   return <div className="response-page rfq-detail">
     {selectionDialog}
     {parsingFiles.length>0&&<Notice loading>正在解析：{parsingFiles.map(file=>file.name).join('、')}</Notice>}
@@ -687,7 +821,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     <div className="response-workbench detail-layout rfq-splitter-layout" ref={detailLayoutRef}><Splitter style={{height:narrowWorkbench?1100:'100%'}} className="rfq-workbench-splitter" layout={narrowWorkbench?'vertical':'horizontal'} onResize={sizes=>{const total=sizes.reduce((sum,size)=>sum+size,0);if(total) { setPaneShare(sizes[0]/total*100); }}}>
       <Splitter.Panel size={paneShare+'%'} min={narrowWorkbench?280:320}><div className="detail-document-column">
 
-        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })}/>
+        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onDirectAddSelection={directSelectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,confirmed:confirmedLocked,canConfirm:Boolean(canConfirm&&!openReview&&!active.pendingReviewProposal),canMergePrev:Boolean(prevSameFileRow&&canManageSource&&onMergeRequirements&&!openReview),canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })}/>
       </div></Splitter.Panel>
       <Splitter.Panel size={(100-paneShare)+'%'} min={narrowWorkbench?360:380}><div className="response-processing detail-business">{detailTabs}<div className="detail-side-content" ref={detailSideRef}>
 
@@ -707,6 +841,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
       <div className="response-confirmation-meta">
         <StatusBadge status={responseStatusLabel(active, reviews)}/>
         {dirty && <span role="status" aria-label="应答保存状态" className="response-save-state dirty">● 应答未保存</span>}
+        {prevSameFileRow && canManageSource && onMergeRequirements && !openReview && <UiButton type="button" className="text-link rfq-merge-prev-btn" disabled={cardBusy} title={`将本条合并入上一条「${prevSameFileRow.title}」`} onClick={() => void mergeRows([prevSameFileRow, active])}><CornerUpLeft size={13}/>并入上一条</UiButton>}
       </div>
     </div>
   </>}>
@@ -715,6 +850,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     { key: 'specification', label: '规格', children: active.specification || '—' },
   ]}/>
   <div hidden className="response-customer-requirement"><div><span>客户原始要求</span><UiButton className="text-link" onClick={() => { setModal('original'); setError(''); }}>查看 / 修订</UiButton></div><p>{active.original}</p>{active.realSource && <a className="text-link" href={active.sourceUrl} target="_blank" rel="noreferrer">查看英文原PDF · 第{active.sourcePage}页 ↗</a>}<small><FileText size={12} />{active.source} · 第 {active.sourcePage || 1} 页</small></div>
+        {!canConfirm && !staleSource && actorRole !== '最终审批人' && !confirmedLocked && <Notice>本条由「{confirmationOwner(active)}」负责确认，你当前为只读查看。{myNextPending && <UiButton className="text-link" onClick={() => chooseRow(myNextPending)}>跳到我的下一条</UiButton>}</Notice>}
         {conflicted && <Notice warning>条目版本已更新。当前输入仍保留，保存及确认前请核对最新版本。</Notice>}{actorRole === '最终审批人' && <Notice>条款由技术确认，请在最终审批中核对整份应答。<UiButton className="text-link" onClick={() => goPage('export')}>查看最终审批</UiButton></Notice>}{openReview && <Notice warning>{hasAssignedConfirmer(active)?'评审处理中；评审完成后由条款确认人确认本条。':'评审处理中；全部评审人确认后完成本条。'}<UiButton className="text-link" onClick={() => openReviewDetails(openReview.id)}>查看事项</UiButton></Notice>}
         {['待确认','待处理'].includes(active.status)&&active.confirmationReason&&<Notice>{active.confirmationReason}</Notice>}{active.pendingReviewProposal&&<Notice warning>有一份获批评审建议待核对；当前人工答复已保留。<UiButton className="text-link" onClick={()=>{setProposalReason('');setModal('review-proposal');}}>核对差异与采用</UiButton></Notice>}        {databaseBacked && <RequirementMatchPanel key={`${actorId}:${active.id}:${active.backendVersion}:${matchRefresh}`} row={active}
           resources={appState.resourcesByBuId?.[project.buId]} canAdopt={canEdit}
@@ -723,7 +859,8 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
           onDetach={reason=>saveDraft(undefined,{detachMatchReason:reason})}
           onDeviation={item=>onDeviation?.(project.id,item)}
           onRematch={canPerform(actorRole,'analysis:run')&&canEdit?()=>setModal('rematch'):null} matching={matching}
-          onOpenSource={doc => navigate('history', { buId: project.buId, documentId: doc.id })}/>}
+          onCopyText={copyToClipboard} onAdoptCandidate={applyMatch}
+          onOpenSource={(doc,candidate) => setSourcePreview({doc,candidate})}/>}
         <AssessmentPanel key={active.id} sourceScope={activeSourceAnchor} row={active} project={project} suggestion={suggestion} retrieval={retrieval}
           conclusion={form.conclusion} onConclusionChange={value => edit('conclusion', value)}
           responseAnswer={replyHints[form.conclusion] && <div className="response-form response-answer-fields">
@@ -763,9 +900,9 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
             {cardVisible && (staleSource || openReview || !canConfirm) && <p className="response-permission-tip">{staleSource?'当前为旧来源版本，请打开有效版本':openReview?hasAssignedConfirmer(active)?'评审完成后由条款确认人确认':'全部评审人确认后完成':'当前账号无本条确认权限'}</p>}
             <div className="response-fixed-action-row">
               <nav className="response-card-navigation" aria-label="切换应答条款">
-                <UiButton type="button" className="icon-btn" aria-label="上一条" title="上一条" disabled={cardBusy || !cardRows.length} onClick={() => browseCard(-1)}><ChevronLeft size={16}/></UiButton>
+                <UiButton type="button" className="icon-btn" aria-label="上一条" title="上一条（Alt+↑）" disabled={cardBusy || !cardRows.length} onClick={() => browseCard(-1)}><ChevronLeft size={16}/></UiButton>
                 <span>{cardVisible ? cardRows.findIndex(row => row.id === active.id) + 1 : 0} / {cardRows.length}</span>
-                <UiButton type="button" className="icon-btn" aria-label="下一条" title={nextCard ? `下一条 · ${nextCard.title}` : '下一条'} disabled={cardBusy || !cardRows.length} onClick={() => browseCard(1)}><ChevronRight size={16}/></UiButton>
+                <UiButton type="button" className="icon-btn" aria-label="下一条" title={nextCard ? `下一条 · ${nextCard.title}（Alt+↓）` : '下一条（Alt+↓）'} disabled={cardBusy || !cardRows.length} onClick={() => browseCard(1)}><ChevronRight size={16}/></UiButton>
               </nav>
               {cardVisible && actorRole !== '最终审批人' && <div className="response-fixed-primary-actions">
                 {onDeleteExtractedRequirement && canManageSource && !staleSource && active.backendVersion != null &&
@@ -774,7 +911,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
                 <UiButton type="button" className="text-link" disabled={cardBusy} onClick={deferCard}>稍后处理</UiButton>
                 <UiButton type="button" className="btn" disabled={cardBusy || !canEdit || !dirty} onClick={() => saveDraft()}><Save size={14}/>保存草稿</UiButton>
                 {['SR','技术'].includes(actorRole) && confirmedLocked && <UiButton type="button" className="btn" disabled={cardBusy || !canConfirm} onClick={() => beginConfirm()}><Check size={14}/>再次确认</UiButton>}
-                {['SR','技术'].includes(actorRole) && !confirmedLocked && <UiButton type="button" className="btn btn-primary" onClick={beginConfirm} disabled={cardBusy || !canConfirm || !!active.pendingReviewProposal}><Check size={14}/>{cardBusy ? '处理中…' : openReview&&openReview.kind!=='clarification'&&!hasAssignedConfirmer(active)?'处理本人评审':'确认本条'}</UiButton>}
+                {['SR','技术'].includes(actorRole) && !confirmedLocked && <UiButton type="button" className="btn btn-primary" title="自动保存左侧文档并签字放行本条（Ctrl/Cmd+Enter）" onClick={beginConfirm} disabled={cardBusy || !canConfirm || !!active.pendingReviewProposal}><Check size={14}/>{cardBusy ? '处理中…' : openReview&&openReview.kind!=='clarification'&&!hasAssignedConfirmer(active)?'处理本人评审':'确认本条'}</UiButton>}
               </div>}
             </div>
           </footer>
@@ -810,6 +947,12 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
 
     {capabilityForm && <Drawer title="补充机型能力边界 · 候选草稿" width={650} onClose={() => { setTransition({ next: () => { setCapabilityForm(null); candidateDirty.current = false; } }); }} footer={<><UiButton className="btn" onClick={() => { setTransition({ next: () => { setCapabilityForm(null); candidateDirty.current = false; } }); }}>取消</UiButton><UiButton className="btn btn-primary" onClick={saveCapability}>保存能力候选</UiButton></>}><Notice>保存为未发布候选，不覆盖当前应答，不自动改变 Comply 结论。请在能力维护页核对条件、证据并独立批准。</Notice><div className="form-grid response-spaced"><Field label="关联机型" required><UiSelect className="select" aria-label="补充能力关联机型" value={capabilityForm.modelId} onChange={e=>{const chosen=[...capabilityModels].sort((a,b)=>b.version-a.version).find(m=>m.id===e.target.value);setCapabilityForm({...capabilityForm,modelId:e.target.value,processId:'',config:chosen?.config||''});}}><option value="">请选择本BU的机型及硬件版本</option>{[...new Set(capabilityModels.map(m=>m.id))].map(id=>{const m=[...capabilityModels].filter(m=>m.id===id).sort((a,b)=>b.version-a.version)[0];return <option key={id} value={id}>{m.name} {m.revision} · {m.code}</option>;})}</UiSelect></Field><Field label="关联工艺" required><UiSelect className="select" aria-label="补充能力关联工艺" value={capabilityForm.processId} onChange={e=>setCapabilityForm({...capabilityForm,processId:e.target.value})}><option value="">请选择机型下的工艺</option>{capabilityProcesses.filter(p=>p.modelId===capabilityForm.modelId&&p.enabled!==false).map(p=><option key={p.id} value={p.id}>{p.code} · {p.name}</option>)}</UiSelect></Field><Field label="配置 / 项目基线" required><UiInput className="input" value={capabilityForm.config} onChange={(e) => setCapabilityForm({ ...capabilityForm, config: e.target.value })} /></Field><Field label="能力指标" required><UiInput className="input" value={capabilityForm.metric} onChange={(e) => setCapabilityForm({ ...capabilityForm, metric: e.target.value })} /></Field><Field label="实际能力值 / 范围" required><UiInput className="input" value={capabilityForm.value} onChange={(e) => setCapabilityForm({ ...capabilityForm, value: e.target.value })} /></Field><Field label="值类型"><UiSelect className="select" value={capabilityForm.valueType} onChange={(e) => setCapabilityForm({ ...capabilityForm, valueType: e.target.value })}>{['保证值', '典型值', '范围值', '描述值'].map((v) => <option key={v}>{v}</option>)}</UiSelect></Field><Field label="来源"><UiInput className="input" readOnly value="手动补充" /></Field><Field label="适用条件" required wide><UiTextArea className="input response-conditions" value={capabilityForm.conditions} onChange={(e) => setCapabilityForm({ ...capabilityForm, conditions: e.target.value })} placeholder="材料、厚度、工艺、测试方法与工况" /></Field><Field label="限制" wide><UiTextArea className="input" value={capabilityForm.limits} onChange={(e) => setCapabilityForm({ ...capabilityForm, limits: e.target.value })} /></Field><Field label="证据与版本" wide><UiInput className="input" value={capabilityForm.evidence} onChange={(e) => setCapabilityForm({ ...capabilityForm, evidence: e.target.value })} list="response-evidence-options" placeholder="可在能力维护页补齐有效证据" /><datalist id="response-evidence-options">{capabilityEvidence.filter((r) => r.status === '有效').map((r) => <option key={r.id} value={`${r.id} v${r.version}，${r.location || '请补充页码'}`}>{r.name}</option>)}</datalist></Field><Field label="来源定位" wide><UiTextArea className="input" readOnly value={capabilityForm.sourceLocation} /></Field></div>{error && <p className="response-error">{error}</p>}</Drawer>}
     <OverlayPresence>{historyDetail && <Drawer title="历史候选详情 · 模拟参考" width={720} onClose={() => setHistoryDetail(null)} footer={<><UiButton className="btn" onClick={() => { startReview('review', historyDetail); setHistoryDetail(null); }}>发起专家评审</UiButton><UiButton className="btn btn-primary" disabled={!canEdit} onClick={() => { adoptSuggestion({ ...historyDetail, conclusion: suggestion.conclusion }, `${historyDetail.project} ${historyDetail.version}`); setHistoryDetail(null); }}>修改后复用</UiButton></>}><h3>{historyDetail.project}</h3><Description rows={[["时间 / 配置", `${historyDetail.date} · ${historyDetail.model} · ${historyDetail.config}`], ['来源版本', `${historyDetail.id} · ${historyDetail.version}`], ['历史要求', historyDetail.original], ['已审核答复', historyDetail.answer], ['审核状态', '已批准（模拟记录）'], ['与本次条件差异', historyDetail.difference], ['历史方案 / 适用条件', historyDetail.conditions], ['候选证据', historyDetail.evidence], ['客户沟通结果', historyDetail.feedback], ['实际验收结果', historyDetail.acceptance], ['建议动作', '核对配置、材料与验收条件后修改复用；不明确时发起评审']]} /><Notice warning>历史客户接受与实际验收分开记录。未知结果显示未记录，不推断为验收通过。</Notice></Drawer>}</OverlayPresence>
+    {sourcePreview && <Drawer title={`历史原文 · ${sourcePreview.doc.name || sourcePreview.candidate.source || sourcePreview.doc.id}`}
+      width={narrowWorkbench ? '100%' : 820} onClose={() => setSourcePreview(null)}
+      footer={<UiButton className="btn" onClick={() => setSourcePreview(null)}>关闭</UiButton>}>
+      <HistoryOriginalPreview key={`${sourcePreview.doc.id}:${sourcePreview.candidate.id}:${sourcePreview.candidate.version}`}
+        buId={project.buId} documentId={sourcePreview.doc.id} row={sourcePreview.candidate}/>
+    </Drawer>}
     {modal === 'original' && <Drawer title="客户原文与来源修订" width={650} onClose={() => setModal(null)} footer={<><UiButton className="btn" onClick={() => setModal(null)}>关闭</UiButton><UiButton className="btn btn-primary" disabled={!canEdit} onClick={() => { setModal(null); toast('原文修订保留在当前草稿中，请保存并重新核对匹配结果'); }}>带入当前草稿</UiButton></>}><Description rows={[["来源文件", active.source], ['页码 / 条款', `第 ${active.sourcePage || 1} 页 / ${active.clause}`], ['当前版本', `V${active.version || 1}`]]} /><Field label="客户要求原文" required wide><UiTextArea className="input response-reply" value={form.original} readOnly={!canEdit||!canPerform(actorRole,'source:manage')} onChange={(e) => {if(canPerform(actorRole,'source:manage')) { edit('original', e.target.value); }}} /></Field><Notice warning>原文修订会影响当前建议及确认有效性。保存后须重新核对，不自动沿用旧版批准。</Notice></Drawer>}
     {modal === 'rematch' && <Modal title="重新比对" onClose={() => setModal(null)} footer={<><UiButton className="btn" onClick={() => setModal(null)}>取消</UiButton><UiButton className="btn btn-primary" onClick={rematch}>{databaseBacked ? '重新发起比对' : '开始重新匹配'}</UiButton></>}>{databaseBacked
       ? <Notice>按当前比对策略重新比对三个知识库；只刷新比对结果与建议，保留人工答复、确认状态与已采纳依据。</Notice>
