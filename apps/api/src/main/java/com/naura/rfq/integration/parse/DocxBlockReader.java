@@ -66,38 +66,48 @@ public class DocxBlockReader implements DocumentBlockReader {
             String anchor = parentAnchor + "/" + elementIndex++;
             if (element instanceof XWPFParagraph paragraph) {
                 String rawText = paragraph.getText();
-                String text = clean(extractor.read(paragraph).cleanValidText());
+                var rich = extractor.read(paragraph);
+                String text = clean(rich.cleanValidText());
                 var layout = WordParagraphLayout.read(paragraph, rawText, headingLevel(paragraph.getStyle()));
                 int level = layout.headingLevel();
                 if (level > 0 && !text.isBlank()) {
                     applyHeading(sections, level, text);
                 }
                 if (!text.isBlank()) {
-                    blocks.add(RawBlock.wordParagraph(blocks.size(), text, sectionPath(sections), anchor, layout));
+                    blocks.add(RawBlock.wordParagraph(blocks.size(), text, sectionPath(sections), anchor, layout,
+                            rich.anchorQuote()));
                 }
                 readPictures(paragraph, blocks, sections, images, anchor);
             } else if (element instanceof XWPFTable table) {
                 List<List<String>> rows = new ArrayList<>();
+                List<String> rowAnchorQuotes = new ArrayList<>();
                 List<String> previous = List.of();
                 for (XWPFTableRow row : table.getRows()) {
                     var tableCells = WordSourceBody.cells(row);
                     List<String> cells = new ArrayList<>();
+                    List<String> quotes = new ArrayList<>();
                     for (int cellIndex = 0; cellIndex < tableCells.size(); cellIndex++) {
                         var cell = tableCells.get(cellIndex);
                         String value = cellText(cell, extractor);
+                        String quote = cellAnchorQuote(cell, extractor);
                         var merge = cell.getCTTc().getTcPr() == null ? null : cell.getCTTc().getTcPr().getVMerge();
-                        if (merge != null && !merge.isSetVal() && cellIndex < previous.size()) {
+                        boolean continued = merge != null && !merge.isSetVal();
+                        if (continued && cellIndex < previous.size()) {
+                            // 业务文本沿用 vMerge 继承值；定位 quote 留空，不含上一行复制文字。
                             value = previous.get(cellIndex);
+                            quote = "";
                         }
                         cells.add(value);
+                        quotes.add(quote);
                     }
                     if (cells.stream().anyMatch(c -> !c.isBlank())) {
                         rows.add(cells);
+                        rowAnchorQuotes.add(joinQuotes(quotes));
                         previous = cells;
                     }
                 }
                 if (!rows.isEmpty()) {
-                    blocks.add(RawBlock.table(blocks.size(), rows, sectionPath(sections), anchor));
+                    blocks.add(RawBlock.table(blocks.size(), rows, sectionPath(sections), anchor, rowAnchorQuotes));
                 }
                 int rowIndex = 0;
                 for (XWPFTableRow row : table.getRows()) {
@@ -179,6 +189,19 @@ public class DocxBlockReader implements DocumentBlockReader {
         return WordSourceBody.elements(cell).stream().filter(XWPFParagraph.class::isInstance)
                 .map(XWPFParagraph.class::cast).map(paragraph -> clean(extractor.read(paragraph).cleanValidText()))
                 .filter(value -> !value.isEmpty()).collect(Collectors.joining(" / "));
+    }
+
+    /** 单元格的 wordcraft 口径定位文本：拼接各段落 anchorQuote，不混入业务清洗或" / "分隔。 */
+    static String cellAnchorQuote(XWPFTableCell cell, WordRichTextExtractor extractor) {
+        return WordSourceBody.elements(cell).stream().filter(XWPFParagraph.class::isInstance)
+                .map(XWPFParagraph.class::cast).map(paragraph -> extractor.read(paragraph).anchorQuote())
+                .filter(value -> !value.isEmpty()).collect(Collectors.joining(" "));
+    }
+
+    /** 行级定位文本按空格拼接单元格 quote，与 wordcraft 跨单元格检索一致。 */
+    static String joinQuotes(List<String> quotes) {
+        return quotes.stream().filter(value -> value != null && !value.isBlank())
+                .collect(Collectors.joining(" "));
     }
 
     public static String nativeParagraphText(XWPFParagraph paragraph) {

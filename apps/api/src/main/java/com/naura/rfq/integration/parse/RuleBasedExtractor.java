@@ -124,8 +124,13 @@ public class RuleBasedExtractor implements RequirementExtractor {
         if (REFERENCE.matcher(body).find()) {
             reasons.add("引用了图表或附件，需核对原始位置");
         }
-        String original = text.length() > MAX_REQUIREMENT_CHARS ? text.substring(0, MAX_REQUIREMENT_CHARS) : text;
-        if (text.length() > MAX_REQUIREMENT_CHARS) {
+        // 定位文本优先用 wordcraft 口径的 anchorQuote（整句不被删除线/控件截断），
+        // 业务正文 body 仍来自干净的 cleanValidText（如剔除删除的 500，保留 800）。
+        String anchorQuote = block.anchorQuote() == null || block.anchorQuote().isBlank()
+                ? text : block.anchorQuote();
+        String original = anchorQuote.length() > MAX_REQUIREMENT_CHARS
+                ? anchorQuote.substring(0, MAX_REQUIREMENT_CHARS) : anchorQuote;
+        if (anchorQuote.length() > MAX_REQUIREMENT_CHARS) {
             reasons.add("原文过长，已截断，建议拆分");
         }
 
@@ -137,6 +142,7 @@ public class RuleBasedExtractor implements RequirementExtractor {
         String clauseNo = clause == null ? null : clause.value;
         int level = clause == null ? 2 : clause.level;
         String parentClauseNo = clause == null ? null : parentOf(clause.value);
+        List<SourceRef> sourceRefs = sourceRefsFor(block, original);
 
         return new ExtractedRequirement(
                 order,
@@ -151,7 +157,8 @@ public class RuleBasedExtractor implements RequirementExtractor {
                 metrics.isEmpty() ? null : writeJson(metrics),
                 null,
                 obligationOf(body),
-                reasons.isEmpty() ? null : String.join("；", reasons));
+                reasons.isEmpty() ? null : String.join("；", reasons),
+                sourceRefs);
     }
 
     private List<ExtractedRequirement> fromTable(RawBlock block, String section, int startOrder, boolean word) {
@@ -187,6 +194,8 @@ public class RuleBasedExtractor implements RequirementExtractor {
             String clauseNo = cellNumber(cells);
             String specification = tableCell(cells, hasHeader ? specificationColumn : -1);
             String metricsJson = metricsJson(specification, metrics);
+            // 定位文本优先取行级 wordcraft 口径 anchorQuote；业务 description 仍用干净的 joined。
+            String rowQuote = block.anchorQuoteForRow(rowIndex);
             results.add(new ExtractedRequirement(
                     startOrder + results.size(),
                     block.index(),
@@ -195,13 +204,13 @@ public class RuleBasedExtractor implements RequirementExtractor {
                     item.isEmpty() ? titleOf(joined) : item,
                     2,
                     null,
-                    joined,
+                    rowQuote.isBlank() ? joined : rowQuote,
                     joined,
                     metricsJson,
                     null,
                     obligationOf(joined),
                     String.join("；", reasons),
-                    rowRefs(block, rowIndex, cells)));
+                    rowRefs(block, rowIndex, cells, rowQuote)));
         }
         if (!results.isEmpty()) {
             log.debug("document.parse.word.table.refs Word 表格条款抽取完成 anchor={} rows={}", block.anchor(), results.size());
@@ -210,14 +219,25 @@ public class RuleBasedExtractor implements RequirementExtractor {
     }
 
     /**
-     * 表格行的定位引用：anchor 精确到行，quote 用空格拼接单元格。
-     * Word 文档里单元格之间按空格检索，用「：」拼的正文匹配不到，所以两者分开。
+     * 表格行的定位引用：anchor 精确到行，quote 优先用行级 wordcraft 口径 anchorQuote，
+     * 缺失时回退到空格拼接单元格。Word 文档里单元格之间按空格检索，用「：」拼的正文匹配不到。
      */
-    private List<SourceRef> rowRefs(RawBlock block, int rowIndex, List<String> cells) {
+    private List<SourceRef> rowRefs(RawBlock block, int rowIndex, List<String> cells, String rowQuote) {
         if (block.anchor() == null || block.anchor().isBlank()) {
             return null;
         }
-        return List.of(new SourceRef(block.anchor() + "/r" + rowIndex, joinCells(cells, WORD_CELL_SEPARATOR)));
+        String quote = rowQuote.isBlank() ? joinCells(cells, WORD_CELL_SEPARATOR) : rowQuote;
+        return List.of(new SourceRef(block.anchor() + "/r" + rowIndex, quote));
+    }
+
+    /** 段落定位引用：quote 用 wordcraft 口径 anchorQuote，避免删除线/控件截断整句。
+     *  无 anchorQuote 的 block（如历史/Mineru 来源）维持原行为，不生成 sourceRefs。 */
+    private List<SourceRef> sourceRefsFor(RawBlock block, String original) {
+        if (block.anchor() == null || block.anchor().isBlank()
+                || block.anchorQuote() == null || block.anchorQuote().isBlank()) {
+            return null;
+        }
+        return List.of(new SourceRef(block.anchor(), original));
     }
 
     /** Describe a known customer clause, using a table row with only customer-side cells. */
