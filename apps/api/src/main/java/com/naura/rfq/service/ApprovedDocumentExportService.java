@@ -220,10 +220,12 @@ public class ApprovedDocumentExportService {
                     frozen.remove("matchReference");
                 }
             }
+            String conclusion = response.path("conclusion").asText("");
+            String remark = ResponseService.answerRemark(response);
             notes.computeIfAbsent(source.getId(), ignored -> new ArrayList<>())
                     .add(primary == null
-                            ? new Note(sourceAnchor, requirement.getOriginalText(), answerText(row))
-                            : new Note(primary.anchor(), primary.quote(), answerText(row), true));
+                            ? new Note(sourceAnchor, requirement.getOriginalText(), answerText(row), conclusion, remark, false)
+                            : new Note(primary.anchor(), primary.quote(), answerText(row), conclusion, remark, true));
         }
 
         return notes;
@@ -377,7 +379,7 @@ public class ApprovedDocumentExportService {
     /** 正文写入版的段落答复沿用历史 RFQ 文件「=> 结论」的前缀书写习惯；批注版仍用「结论：」。 */
     private static Note inlineAnswer(Note note) {
         String text = note.text().replaceFirst("(?m)^结论：", "=> ");
-        return text.equals(note.text()) ? note : new Note(note.anchor(), note.quote(), text, note.indexedWordSource());
+        return text.equals(note.text()) ? note : new Note(note.anchor(), note.quote(), text, note.conclusion(), note.remark(), note.indexedWordSource());
     }
 
     private ExportFile exportDocument(CurrentUser user, String sourceId, List<Note> notes, boolean wordInBody) throws IOException {
