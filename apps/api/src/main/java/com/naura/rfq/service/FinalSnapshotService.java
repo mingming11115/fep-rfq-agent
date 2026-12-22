@@ -3,13 +3,17 @@ package com.naura.rfq.service;
 import com.naura.rfq.mapper.ResponseMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.naura.rfq.common.exception.BusinessException;
+import com.naura.rfq.mapper.CustomerDocumentMapper;
 import com.naura.rfq.mapper.ProjectMapper;
+import com.naura.rfq.model.entity.CustomerDocument;
 import com.naura.rfq.model.entity.Project;
 import com.naura.rfq.model.entity.ProjectStage;
 import com.naura.rfq.security.AccessGuard;
 import com.naura.rfq.security.CurrentUser;
+import com.naura.rfq.storage.OfficeFileStore;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +49,10 @@ public class FinalSnapshotService {
     private KnowledgePublicationAccess publication;
     @Autowired
     private ProjectWorkScope work;
+    @Autowired
+    private CustomerDocumentMapper customerDocuments;
+    @Autowired
+    private OfficeFileStore officeFileStore;
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ObjectNode configure(CurrentUser user, String projectId, Reviewers input) {
@@ -107,10 +115,16 @@ public class FinalSnapshotService {
         snapshot.putArray("unconfirmedComplyIds");
         snapshot.set("finalReview", finalReview);
         export.validateContents(project, snapshot, true);
+        // 冻结每个来源文件当前最新的 Craft 批阅稿（craftDocumentId + revision + digest）。
+        // 导出时直接交付这一不可变版本的字节，确保「所改即所导、审批后不可篡改」。
+        freezeWordReviews(projectId, snapshot);
         var latest = export.latestSnapshot(projectId);
         if (latest != null) {
+            // 左侧 Word 若被再次修改并保存，frozenDocuments 会变化，应允许发起新一轮审批；
+            // 仅当审批范围指纹与锁定的批阅稿完全一致时才判定为重复提交。
             if ("审批中".equals(latest.path("status").asText())
-                    && latest.path("approvalFingerprint").equals(snapshot.path("approvalFingerprint"))) {
+                    && latest.path("approvalFingerprint").equals(snapshot.path("approvalFingerprint"))
+                    && latest.path("frozenDocuments").equals(snapshot.path("frozenDocuments"))) {
                 throw new BusinessException(409, "当前版本已在最终评审中");
             }
             snapshot.put("revisionOf", latest.path("id").asText());
@@ -186,6 +200,30 @@ public class FinalSnapshotService {
         }
         audit.successInBu(user.id(), project.getBuId(), "记录定稿审批", "snapshot", id, snapshot.path("status").asText());
         return snapshot;
+    }
+
+    /**
+     * 将本项目当前每个有效来源文件对应的最新 Craft 批阅稿冻结进快照。
+     * 从未在 Craft 中批阅过的文件记录 craftDocumentId: null，导出时回退到原始上传文件。
+     */
+    private void freezeWordReviews(String projectId, ObjectNode snapshot) {
+        ArrayNode frozen = snapshot.putArray("frozenDocuments");
+        var excluded = work.inactiveDocuments(projectId);
+        for (CustomerDocument doc : customerDocuments.findByProjectIdOrderByCreatedAtDesc(projectId)) {
+            if (excluded.contains(doc.getId())) { continue; }
+            String sourceVersion = "V" + doc.getVersion() + ".0";
+            ObjectNode entry = frozen.addObject()
+                    .put("sourceFileId", doc.getId())
+                    .put("sourceVersion", sourceVersion)
+                    .put("fileName", doc.getName())
+                    .putNull("craftDocumentId");
+            officeFileStore.findLatestBySource(projectId, doc.getId(), sourceVersion)
+                    .or(() -> officeFileStore.findLatestBySource(projectId, doc.getId(), null))
+                    .ifPresent(craft ->
+                            entry.put("craftDocumentId", craft.id())
+                                    .put("revision", craft.revision())
+                                    .put("digest", craft.digest() == null ? "" : craft.digest()));
+        }
     }
 
     /**

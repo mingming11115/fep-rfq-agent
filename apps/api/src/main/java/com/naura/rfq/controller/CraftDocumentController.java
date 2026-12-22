@@ -124,6 +124,8 @@ public class CraftDocumentController {
     public record ReadAnswerItem(String id, String anchor, String quote) {}
     public record ReadAnswersRequest(List<ReadAnswerItem> items) {}
 
+    /** @deprecated 左侧 Word 批阅稿为唯一正文，前端已不再回读；仅保留一轮兼容历史客户端。 */
+    @Deprecated
     @PostMapping("/documents/{id}/read-answers")
     public ResponseEntity<?> readAnswers(@PathVariable String id,
                                          @RequestHeader(value = "X-Craft-Access", required = false) String access,

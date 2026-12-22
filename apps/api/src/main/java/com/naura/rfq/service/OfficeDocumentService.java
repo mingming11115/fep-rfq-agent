@@ -116,9 +116,11 @@ public class OfficeDocumentService {
             return out;
         }
     }
-    /** 从当前批阅副本读回已写入的应答，供右侧在刷新/重进入后回显。 */
+    /** 从当前批阅副本读回已写入的应答。@deprecated 右侧不再反向回读 Word，仅保留一轮兼容旧接口。 */
+    @Deprecated
     public record AnswerQuery(String id, String anchor, String quote) {}
 
+    @Deprecated
     public Map<String, Object> readCraftAnswers(String id, String access, List<AnswerQuery> items) throws IOException {
         synchronized (locks.computeIfAbsent(id, unused -> new Object())) {
             var doc = store.authorize(id, access);
