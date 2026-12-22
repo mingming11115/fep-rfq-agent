@@ -73,7 +73,8 @@ class ApprovedDocumentExportServiceTest {
             var roles = mock(UserBuRoleMapper.class);
             var originals = mock(DocumentService.class);
             var exporter = new ApprovedDocumentExportService(responseRecords, json, projects, documents, requirements, blocks,
-                    profiles, users, roles, mock(AccessGuard.class), originals, mock(RequirementMatchService.class), mock(ProjectWorkScope.class));
+                    profiles, users, roles, mock(AccessGuard.class), originals, mock(RequirementMatchService.class), mock(ProjectWorkScope.class),
+                    mock(com.naura.rfq.integration.export.WordExportPlanner.class));
             when(projects.findById(projectId)).thenReturn(Optional.of(project));
             when(documents.findByProjectIdOrderByCreatedAtDesc(projectId)).thenReturn(List.of(document));
             when(responseRecords.listSnapshots(projectId))

@@ -42,7 +42,7 @@ public final class AnnotatedOriginal {
     private static final String AUTHOR = "RFQ 正式应答";
     private static final Pattern PDF_PAGE = Pattern.compile("(?:page-|selection:page:)(\\d+)(?:/.*)?");
     private static final Pattern WORD_SELECTION = Pattern.compile("selection:word:([0-9/]+):(\\d+)-([0-9/]+):(\\d+)");
-    private static final Pattern WORD_BODY = Pattern.compile("body/(\\d+)(?:/r(\\d+)/c(\\d+)(/table/0)?)?(?:/image-\\d+)?");
+    private static final Pattern WORD_BODY = Pattern.compile("body/(\\d+)(?:/r(\\d+)(?:/c(\\d+)(?:(/table/0)|/(\\d+))?)?)?(?:/image-\\d+)?");
     private static final Pattern IMPORTED_PARAGRAPH = Pattern.compile("paragraph:(\\d+)");
     private static final List<String> REPLY_HEADERS = List.of("供应商答复", "供应商应答", "供应商回复", "应答", "答复", "回复");
     private static final List<String> REPLY_EXACT_HEADERS = List.of("rev", "revision");
@@ -50,9 +50,21 @@ public final class AnnotatedOriginal {
 
     private AnnotatedOriginal() {}
 
-    public record Note(String anchor, String quote, String text, boolean indexedWordSource) {
+    public record Note(String anchor, String quote, String text, String conclusion, String remark,
+            boolean indexedWordSource) {
         public Note(String anchor, String quote, String text) {
-            this(anchor, quote, text, false);
+            this(anchor, quote, text, null, null, false);
+        }
+        public Note(String anchor, String quote, String text, boolean indexedWordSource) {
+            this(anchor, quote, text, null, null, indexedWordSource);
+        }
+        public Note(String anchor, String quote, String text, String conclusion, String remark, boolean indexedWordSource) {
+            this.anchor = anchor;
+            this.quote = quote;
+            this.text = text;
+            this.conclusion = conclusion;
+            this.remark = remark;
+            this.indexedWordSource = indexedWordSource;
         }
     }
 
@@ -89,28 +101,31 @@ public final class AnnotatedOriginal {
     }
 
     public static byte[] wordWithAnswers(byte[] original, List<Note> notes) throws IOException {
+        return wordWithAnswersWithReport(original, notes, Map.of()).bytes();
+    }
+
+    /** 按每张表的导出计划回填，并返回写入回执；plans 为 null 或缺失的表走确定性规则降级。 */
+    public static ExportResult wordWithAnswersWithReport(byte[] original, List<Note> notes,
+                                                         Map<Integer, TableExportPlan> plans) throws IOException {
         try (var document = new XWPFDocument(new ByteArrayInputStream(original));
              var output = new ByteArrayOutputStream()) {
-            // Resolve every anchor before inserting text changes any table row's quote.
-            var paragraphs = notes.stream().map(note -> locateWord(document, note, true))
-                    .map(AnnotatedOriginal::redirectToReplyColumn).toList();
-            for (int index = 0; index < notes.size(); index++) {
-                var paragraph = paragraphs.get(index);
-                allowTableRowsToExpand(paragraph);
-                boolean appendToText = !paragraph.getText().isBlank();
-                var run = paragraph.createRun();
-                String[] lines = notes.get(index).text().split("\\R", -1);
-                for (int line = 0; line < lines.length; line++) {
-                    if (appendToText || line > 0) {
-                        run.addBreak();
-                    }
-                    run.setText(lines[line]);
-                }
-            }
+            var report = WordAnswerWriter.write(document, notes, plans);
             document.write(output);
-            return output.toByteArray();
+            return new ExportResult(output.toByteArray(), report);
         }
     }
+
+    /** 左侧预览实时同步专用：尽力匹配并回填已填答复，单条失配不阻塞整体同步。 */
+    public static ExportResult wordWithAnswersBestEffort(byte[] original, List<Note> notes) throws IOException {
+        try (var document = new XWPFDocument(new ByteArrayInputStream(original));
+             var output = new ByteArrayOutputStream()) {
+            var report = WordAnswerWriter.writeBestEffort(document, notes, Map.of());
+            document.write(output);
+            return new ExportResult(output.toByteArray(), report);
+        }
+    }
+
+    public record ExportResult(byte[] bytes, WordAnswerWriter.ExportReport report) {}
 
     private static void allowTableRowsToExpand(XWPFParagraph paragraph) {
         var body = paragraph.getBody();
@@ -142,36 +157,39 @@ public final class AnnotatedOriginal {
     public static byte[] word(byte[] original, List<Note> notes) throws IOException {
         try (var document = new XWPFDocument(new ByteArrayInputStream(original));
              var output = new ByteArrayOutputStream()) {
-            var comments = document.getDocComments();
-            if (comments == null) {
-                comments = document.createComments();
-            }
-            BigInteger id = comments.getComments().stream().map(XWPFComment::getId).map(BigInteger::new)
-                    .max(BigInteger::compareTo).orElse(BigInteger.valueOf(-1));
             for (var note : notes) {
-                var paragraph = locateWord(document, note, false);
-                id = id.add(BigInteger.ONE);
-                var comment = comments.createComment(id);
-                comment.setAuthor(AUTHOR);
-                for (String line : note.text().split("\\R", -1)) comment.createParagraph().createRun().setText(line);
-                var xml = paragraph.getCTP();
-                var rangeStart = xml.addNewCommentRangeStart();
-                rangeStart.setId(id);
-                try (var start = rangeStart.newCursor(); var target = xml.newCursor()) {
-                    if (target.toFirstChild() && (!xml.isSetPPr() || target.toNextSibling())
-                            && !start.isAtSamePositionAs(target)) {
-                        start.moveXml(target);
-                    }
-                }
-                xml.addNewCommentRangeEnd().setId(id);
-                paragraph.createRun().getCTR().addNewCommentReference().setId(id);
+                appendWordComment(document, locateWord(document, note, false), note);
             }
             document.write(output);
             return output.toByteArray();
         }
     }
 
-    private static XWPFParagraph locateWord(XWPFDocument document, Note note, boolean acceptRuleQuote) {
+    /** 单行安全降级：在原文段落挂一条正式 Word 批注，不修改表格正文。 */
+    public static void appendWordComment(XWPFDocument document, XWPFParagraph paragraph, Note note) {
+        var comments = document.getDocComments();
+        if (comments == null) {
+            comments = document.createComments();
+        }
+        BigInteger id = comments.getComments().stream().map(XWPFComment::getId).map(BigInteger::new)
+                .max(BigInteger::compareTo).orElse(BigInteger.valueOf(-1)).add(BigInteger.ONE);
+        var comment = comments.createComment(id);
+        comment.setAuthor(AUTHOR);
+        for (String line : note.text().split("\\R", -1)) comment.createParagraph().createRun().setText(line);
+        var xml = paragraph.getCTP();
+        var rangeStart = xml.addNewCommentRangeStart();
+        rangeStart.setId(id);
+        try (var start = rangeStart.newCursor(); var target = xml.newCursor()) {
+            if (target.toFirstChild() && (!xml.isSetPPr() || target.toNextSibling())
+                    && !start.isAtSamePositionAs(target)) {
+                start.moveXml(target);
+            }
+        }
+        xml.addNewCommentRangeEnd().setId(id);
+        paragraph.createRun().getCTR().addNewCommentReference().setId(id);
+    }
+
+    static XWPFParagraph locateWord(XWPFDocument document, Note note, boolean acceptRuleQuote) {
         var selection = WORD_SELECTION.matcher(note.anchor());
         if (selection.matches()) {
             StringBuilder text = new StringBuilder();
@@ -205,12 +223,25 @@ public final class AnnotatedOriginal {
         }
         if (body.group(2) != null) {
             var row = at(table.getRows(), Integer.parseInt(body.group(2)), note);
+            if (body.group(3) == null) {
+                if (!rowContains(row, note.quote(), acceptRuleQuote)) { throw missingAnchor(note); }
+                return answerParagraph(table, row, () -> longestParagraph(row.getTableCells().stream()
+                        .flatMap(cell -> cell.getParagraphs().stream()), note));
+            }
             var cell = at(row.getTableCells(), Integer.parseInt(body.group(3)), note);
+            if (body.group(5) != null) {
+                var selectedElement = at(WordSourceBody.elements(cell), Integer.parseInt(body.group(5)), note);
+                if (selectedElement instanceof XWPFParagraph paragraph) { return paragraph; }
+                throw missingAnchor(note);
+            }
             if (body.group(4) == null) {
                 var pictures = cell.getParagraphs().stream().filter(p -> p.getRuns().stream()
                         .anyMatch(run -> !run.getEmbeddedPictures().isEmpty())).toList();
                 if (pictures.size() == 1) {
                     return pictures.get(0);
+                }
+                if (!cell.getParagraphs().isEmpty()) {
+                    return cell.getParagraphs().get(0);
                 }
                 throw missingAnchor(note);
             }
@@ -231,7 +262,7 @@ public final class AnnotatedOriginal {
      * 表头带 Rev/应答/答复列时，正文答复一律写入该列对应行的独立单元格，绝不混入原文所在单元格；
      * 没有应答列时保持原行为（写入定位到的单元格）。
      */
-    private static XWPFParagraph redirectToReplyColumn(XWPFParagraph paragraph) {
+    static XWPFParagraph redirectToReplyColumn(XWPFParagraph paragraph) {
         var body = paragraph.getBody();
         if (!(body instanceof XWPFTableCell cell)) {
             return paragraph;

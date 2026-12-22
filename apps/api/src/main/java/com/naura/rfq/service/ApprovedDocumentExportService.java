@@ -7,6 +7,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.naura.rfq.common.exception.BusinessException;
 import com.naura.rfq.integration.export.AnnotatedOriginal;
 import com.naura.rfq.integration.export.AnnotatedOriginal.Note;
+import com.naura.rfq.integration.export.TableExportPlan;
+import com.naura.rfq.integration.export.WordAnswerWriter;
+import com.naura.rfq.integration.export.WordExportPlanner;
 import com.naura.rfq.mapper.AppUserMapper;
 import com.naura.rfq.mapper.BuMemberProfileMapper;
 import com.naura.rfq.mapper.CustomerDocumentMapper;
@@ -77,11 +80,99 @@ public class ApprovedDocumentExportService {
     private RequirementMatchService matches;
     @Autowired
     private ProjectWorkScope work;
+    @Autowired
+    private WordExportPlanner planner;
 
-    public record ExportFile(String name, String contentType, byte[] bytes) {}
+    public record ExportFile(String name, String contentType, byte[] bytes, ExportSummary summary) {
+        public ExportFile(String name, String contentType, byte[] bytes) {
+            this(name, contentType, bytes, null);
+        }
+    }
+
+    /** 正文回填导出回执：与响应头 X-Export-Summary 一一对应。 */
+    public record ExportSummary(int total, int filledControl, int filledText, int fallbackComments) {
+        public static final ExportSummary EMPTY = new ExportSummary(0, 0, 0, 0);
+
+        public ExportSummary plus(ExportSummary other) {
+            return other == null ? this : new ExportSummary(total + other.total, filledControl + other.filledControl,
+                    filledText + other.filledText, fallbackComments + other.fallbackComments);
+        }
+
+        public String header() {
+            return "total=" + total + ";filledControl=" + filledControl + ";filledText=" + filledText
+                    + ";fallbackComments=" + fallbackComments;
+        }
+
+        static ExportSummary of(WordAnswerWriter.ExportReport report) {
+            return report == null ? EMPTY : new ExportSummary(report.total(), report.filledControl(),
+                    report.filledText(), report.fallbackComments());
+        }
+    }
+
+    /** 导出前确认：某张表的识别结果与可微调的计划。 */
+    public record TablePlanView(int tableIndex, String headerSummary, int columnCount, TableExportPlan plan) {}
+
+    /** 导出前确认：一份来源原件的全部表格计划。 */
+    public record DocumentPlanView(String sourceFileId, String fileName, List<TablePlanView> tables) {}
 
     @Transactional
     public ExportFile download(CurrentUser user, String projectId, String snapshotId, boolean wordInBody) throws IOException {
+        return download(user, projectId, snapshotId, wordInBody, Map.of());
+    }
+
+    /**
+     * @param plans 前端确认/微调后的导出计划，按来源文件 ID 分组；空字符串键表示对所有文件生效。
+     *              未提供某张表的计划时，写入阶段会即时退化为确定性规则，绝不阻断导出。
+     */
+    @Transactional
+    public ExportFile download(CurrentUser user, String projectId, String snapshotId, boolean wordInBody,
+            Map<String, List<TableExportPlan>> plans) throws IOException {
+        var project = requireExporter(user, projectId);
+        var snapshot = requireExportableSnapshot(projectId, snapshotId);
+        validateReviewers(project, snapshot.path("finalReview").path("reviewers"));
+        var notes = validateContents(project, snapshot);
+        if (wordInBody) {
+            notes = inlineAnswers(notes);
+        }
+        Map<String, List<TableExportPlan>> requested = plans == null ? Map.of() : plans;
+        ExportFile result;
+        if (notes.size() == 1) {
+            var entry = notes.entrySet().iterator().next();
+            result = exportDocument(user, entry.getKey(), entry.getValue(), wordInBody,
+                    plansFor(entry.getKey(), requested));
+        } else {
+            result = exportZip(user, project, notes, wordInBody, requested);
+        }
+        markExported(project);
+        return result;
+    }
+
+    /**
+     * 导出前确认：对本次要导出的每份 Word 原件逐表生成 {@code TableExportPlan}，
+     * 返回表头摘要、策略、逻辑列号与缩写映射，供前端展示并微调。
+     */
+    public List<DocumentPlanView> exportPlan(CurrentUser user, String projectId, String snapshotId) throws IOException {
+        var project = requireExporter(user, projectId);
+        var snapshot = requireExportableSnapshot(projectId, snapshotId);
+        validateReviewers(project, snapshot.path("finalReview").path("reviewers"));
+        var notes = validateContents(project, snapshot);
+        var views = new ArrayList<DocumentPlanView>();
+        for (String sourceId : notes.keySet()) {
+            var original = originalFiles.download(user, sourceId);
+            String name = safeName(original.name());
+            if (!name.toLowerCase(Locale.ROOT).endsWith(".docx")) {
+                continue;
+            }
+            var tables = planner.planWithHeaders(original.content()).stream()
+                    .map(table -> new TablePlanView(table.tableIndex(), table.headerSummary(), table.columnCount(),
+                            table.plan()))
+                    .toList();
+            views.add(new DocumentPlanView(sourceId, name, tables));
+        }
+        return views;
+    }
+
+    private Project requireExporter(CurrentUser user, String projectId) {
         var project = projects.findById(projectId).orElseThrow(() -> new BusinessException(404, "项目不存在"));
         access.requireProject(user, project);
         boolean sales = user.roles().stream().anyMatch(grant -> grant.buId().equals(project.getBuId()) && grant.role().equals("SR"));
@@ -89,33 +180,38 @@ public class ApprovedDocumentExportService {
         if (user.systemAdmin() || !sales || profile != null && !profile.isEnabled()) {
             throw new BusinessException(403, "正式文档仅由具有项目权限的 SR 导出");
         }
+        return project;
+    }
 
+    private JsonNode requireExportableSnapshot(String projectId, String snapshotId) {
         var snapshot = latestSnapshot(projectId);
         if (snapshot == null || !snapshotId.equals(snapshot.path("id").asText()) || !approved(snapshot)) {
             throw new BusinessException(409, "当前版本的最终评审尚未通过，请刷新后核对");
         }
-        validateReviewers(project, snapshot.path("finalReview").path("reviewers"));
-        var notes = validateContents(project, snapshot);
-        if (wordInBody) {
-            notes = inlineAnswers(notes);
-        }
-
-        ExportFile result;
-        if (notes.size() == 1) {
-            var entry = notes.entrySet().iterator().next();
-            result = exportDocument(user, entry.getKey(), entry.getValue(), wordInBody);
-        } else {
-            result = exportZip(user, project, notes, wordInBody);
-        }
-        markExported(project);
-        return result;
+        return snapshot;
     }
 
-    private ExportFile exportZip(CurrentUser user, Project project, Map<String, List<Note>> notes, boolean wordInBody) throws IOException {
+    /** 合并「对所有文件生效」与「指定文件」的计划，指定文件的优先级更高。 */
+    private static Map<Integer, TableExportPlan> plansFor(String sourceId, Map<String, List<TableExportPlan>> plans) {
+        Map<Integer, TableExportPlan> merged = new LinkedHashMap<>();
+        for (var plan : plans.getOrDefault("", List.of())) {
+            merged.put(plan.tableIndex(), plan);
+        }
+        for (var plan : plans.getOrDefault(sourceId, List.of())) {
+            merged.put(plan.tableIndex(), plan);
+        }
+        return merged;
+    }
+
+    private ExportFile exportZip(CurrentUser user, Project project, Map<String, List<Note>> notes, boolean wordInBody,
+            Map<String, List<TableExportPlan>> plans) throws IOException {
         try (var bytes = new ByteArrayOutputStream(); var zip = new ZipOutputStream(bytes)) {
             Set<String> filenames = new HashSet<>();
+            ExportSummary summary = ExportSummary.EMPTY;
             for (var entry : notes.entrySet()) {
-                var file = exportDocument(user, entry.getKey(), entry.getValue(), wordInBody);
+                var file = exportDocument(user, entry.getKey(), entry.getValue(), wordInBody,
+                        plansFor(entry.getKey(), plans));
+                summary = summary.plus(file.summary());
                 String name = file.name();
                 for (int number = 2; !filenames.add(name.toLowerCase(Locale.ROOT)); number++) {
                     name = insertSuffix(file.name(), "-" + number);
@@ -125,7 +221,8 @@ public class ApprovedDocumentExportService {
                 zip.closeEntry();
             }
             zip.finish();
-            return new ExportFile(safeName(project.getName()) + "-正式应答.zip", "application/zip", bytes.toByteArray());
+            return new ExportFile(safeName(project.getName()) + "-正式应答.zip", "application/zip", bytes.toByteArray(),
+                    summary);
         }
     }
 
@@ -220,10 +317,12 @@ public class ApprovedDocumentExportService {
                     frozen.remove("matchReference");
                 }
             }
+            String conclusion = response.path("conclusion").asText("");
+            String remark = ResponseService.answerRemark(response);
             notes.computeIfAbsent(source.getId(), ignored -> new ArrayList<>())
                     .add(primary == null
-                            ? new Note(sourceAnchor, requirement.getOriginalText(), answerText(row))
-                            : new Note(primary.anchor(), primary.quote(), answerText(row), true));
+                            ? new Note(sourceAnchor, requirement.getOriginalText(), answerText(row), conclusion, remark, false)
+                            : new Note(primary.anchor(), primary.quote(), answerText(row), conclusion, remark, true));
         }
 
         return notes;
@@ -377,22 +476,34 @@ public class ApprovedDocumentExportService {
     /** 正文写入版的段落答复沿用历史 RFQ 文件「=> 结论」的前缀书写习惯；批注版仍用「结论：」。 */
     private static Note inlineAnswer(Note note) {
         String text = note.text().replaceFirst("(?m)^结论：", "=> ");
-        return text.equals(note.text()) ? note : new Note(note.anchor(), note.quote(), text, note.indexedWordSource());
+        return text.equals(note.text()) ? note : new Note(note.anchor(), note.quote(), text, note.conclusion(), note.remark(), note.indexedWordSource());
     }
 
-    private ExportFile exportDocument(CurrentUser user, String sourceId, List<Note> notes, boolean wordInBody) throws IOException {
+    private ExportFile exportDocument(CurrentUser user, String sourceId, List<Note> notes, boolean wordInBody)
+            throws IOException {
+        return exportDocument(user, sourceId, notes, wordInBody, Map.of());
+    }
+
+    private ExportFile exportDocument(CurrentUser user, String sourceId, List<Note> notes, boolean wordInBody,
+            Map<Integer, TableExportPlan> plans) throws IOException {
         var original = originalFiles.download(user, sourceId);
         String name = safeName(original.name());
         byte[] bytes;
+        ExportSummary summary = null;
         if (name.toLowerCase(Locale.ROOT).endsWith(".docx")) {
-            bytes = wordInBody ? AnnotatedOriginal.wordWithAnswers(original.content(), notes)
-                    : AnnotatedOriginal.word(original.content(), notes);
+            if (wordInBody) {
+                var result = AnnotatedOriginal.wordWithAnswersWithReport(original.content(), notes, plans);
+                bytes = result.bytes();
+                summary = ExportSummary.of(result.report());
+            } else {
+                bytes = AnnotatedOriginal.word(original.content(), notes);
+            }
         } else if (name.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
             bytes = AnnotatedOriginal.pdf(original.content(), notes);
         } else {
             throw new BusinessException(409, "原件格式不支持正式导出：" + name);
         }
-        return new ExportFile(insertSuffix(name, "-正式应答"), original.contentType(), bytes);
+        return new ExportFile(insertSuffix(name, "-正式应答"), original.contentType(), bytes, summary);
     }
 
     private List<JsonNode> payloads(List<String> payloads) {
