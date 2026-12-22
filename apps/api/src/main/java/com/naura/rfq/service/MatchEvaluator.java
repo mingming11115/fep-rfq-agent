@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,7 +84,7 @@ class MatchEvaluator {
     record Evaluation(String state, ObjectNode result, ObjectNode stamp, int retrySeconds) {}
     private record Source(String id, int version, long revision, boolean shared, boolean synced, String syncStamp, JsonNode payload) {}
     private record Scope(Map<String, Source> sources, boolean unknown) {}
-    private record Candidate(Source source, double similarity) {}
+    private record Candidate(Source source, double similarity, MatchTextScorer.ScoreResult score) {}
     private record SourceRow(String id, int version, long revision, String project, String scope, boolean synced,
             String syncStamp, JsonNode payload) {}
     private record Scored(String id, int version, double similarity, String reason) {}
@@ -180,7 +182,12 @@ class MatchEvaluator {
             return new Evaluation("completed", result.put("skipped", true).put("conclusion", "无需比对"), stamp, 0);
         }
         boolean missingCapability = false;
+        boolean textMatched = false;
         for (String library : input.order()) {
+            // 前序文本库已命中且仅为了核验设备硬指标继续时，跳过其余文本库，只执行能力库。
+            if (textMatched && !CAPABILITY.equals(library)) {
+                continue;
+            }
             long started = System.nanoTime();
             ObjectNode stage;
             if (CAPABILITY.equals(library)) {
@@ -216,6 +223,14 @@ class MatchEvaluator {
                     if (stage.has("draft")) {
                         result.set("draft", stage.get("draft"));
                     }
+                    // 文本库命中不掩盖设备硬指标核验：仍有设备指标且能力库未执行时继续。
+                    if (shouldContinueToCapability(input, library)) {
+                        textMatched = true;
+                        log.info("requirement.match.match_decision runId={} requirementId={} library={}"
+                                        + " decision=continue_to_capability",
+                                input.runId(), input.requirementId(), library);
+                        continue;
+                    }
                     log.info("requirement.match.match_decision runId={} requirementId={} library={} decision=short_circuit",
                             input.runId(), input.requirementId(), library);
                     return new Evaluation("completed", result, stamp, 0);
@@ -230,6 +245,9 @@ class MatchEvaluator {
                 }
                 default -> { }
             }
+        }
+        if (textMatched) {
+            return new Evaluation("completed", result, stamp, 0);
         }
         // 未命中口径只看本轮实际启用的库，关闭的库不参与「知识缺口」判定。
         result.put("knowledgeGap", !missingCapability && input.order().stream()
@@ -275,9 +293,12 @@ class MatchEvaluator {
             return stage.put("status", "blocked").put("reason", reason);
         }
         var shared = scope.sources().values().stream().filter(Source::shared).toList();
-        if (shared.stream().anyMatch(source -> !source.synced())) {
-            diag.reject("-", "INDEX_NOT_READY");
-            return stage.put("status", "blocked").put("reason", "INDEX_NOT_READY");
+        var synced = shared.stream().filter(Source::synced).toList();
+        var unsynced = shared.stream().filter(source -> !source.synced()).toList();
+        // 单条未同步不再阻塞整库：直接并入本地候选池参与精排，阶段标记部分索引。
+        if (!unsynced.isEmpty()) {
+            stage.put("partialIndex", true).put("unsyncedCount", unsynced.size());
+            diag.local(unsynced.size());
         }
         int limit = input.historyDocumentIds().isEmpty() && input.historyGroupId().isEmpty()
                 ? MAX_SEARCH_IDS : MAX_SCOPED_SEARCH_IDS;
@@ -285,14 +306,15 @@ class MatchEvaluator {
             diag.reject("-", "SEARCH_SCOPE_TOO_LARGE");
             return stage.put("status", "blocked").put("reason", "SEARCH_SCOPE_TOO_LARGE");
         }
-        var ids = new ArrayList<String>();
-        if (!shared.isEmpty()) {
+        var ids = new LinkedHashSet<String>();
+        var semanticScores = new LinkedHashMap<String, Double>();
+        if (!synced.isEmpty()) {
             String query = query(input.snapshot());
             if (query.length() > 6000) {
                 diag.reject("-", "QUERY_TOO_LONG");
                 return stage.put("status", "blocked").put("reason", "QUERY_TOO_LONG");
             }
-            var sharedIds = shared.stream().map(Source::id).toList();
+            var sharedIds = synced.stream().map(Source::id).toList();
             for (int from = 0; from < sharedIds.size(); from += MAX_SEARCH_IDS) {
                 var batch = sharedIds.subList(from, Math.min(from + MAX_SEARCH_IDS, sharedIds.size()));
                 var response = search.search(input.bu(), HISTORY.equals(library), query, batch);
@@ -300,57 +322,88 @@ class MatchEvaluator {
                 diag.platform(response.hits().size());
                 for (var hit : response.hits()) {
                     var source = scope.sources().get(hit.id());
-                    if (!batch.contains(hit.id()) || source == null || hit.version() != source.version()) {
+                    if (!batch.contains(hit.id()) || source == null || !source.synced()) {
                         diag.reject(hit.id(), "INDEX_VERSION_MISMATCH");
-                        return stage.put("status", "blocked").put("reason", "INDEX_NOT_READY");
+                        continue;
+                    }
+                    if (hit.version() != source.version()) {
+                        // 旧索引命中不阻塞整库：跳过旧命中并把本地最新版补入候选池。
+                        diag.reject(hit.id(), "INDEX_VERSION_MISMATCH");
+                        ids.add(hit.id());
+                        semanticScores.putIfAbsent(hit.id(), 0.0);
+                        continue;
                     }
                     ids.add(hit.id());
+                    semanticScores.put(hit.id(), hit.score());
                 }
             }
         }
-        // A published project-only history clause stays in this service and uses the same local rule.
+        // 未同步共享记录与项目内记录直接进入本地候选池（无中台语义分）。
+        for (var source : unsynced) {
+            ids.add(source.id());
+            semanticScores.putIfAbsent(source.id(), 0.0);
+        }
         var localIds = scope.sources().values().stream().filter(source -> !source.shared()).map(Source::id).toList();
         diag.local(localIds.size());
         ids.addAll(localIds);
+        for (String id : localIds) { semanticScores.putIfAbsent(id, 0.0); }
         diag.recalled(ids.size());
-        var candidates = scoreCandidates(input, library, scope, ids, diag);
+        var candidates = scoreCandidates(input, library, scope, ids, semanticScores, diag);
         stage.put("scoreVersion", MatchTextScorer.VERSION);
         if (candidates.isEmpty()) {
             return stage.put("status", "miss");
         }
         String verified = text(input.snapshot().path("context"), "verifiedConditions");
-        // Standard replies are eligible only when the highest scoring candidate is reusable.
-        if (STANDARD.equals(library) && incompatible(verified, text(candidates.get(0).source().payload(), "conditions"))) {
-            diag.reject(candidates.get(0).source().id(), "CONDITIONS_DIFFER");
-            return stage.put("status", "miss").put("reason", "CONDITIONS_DIFFER");
-        }
         stage.put("status", "hit");
         writeCandidates(stage, candidates, verified, library, diag);
         if (STANDARD.equals(library)) {
-            stage.put("draft", text(candidates.get(0).source().payload(), "answer"));
+            // Top-1 条件不兼容不再整库 miss：逐条已标 conditionStatus，取首个可复用候选作为草稿。
+            String draft = "";
+            for (var row : stage.path("candidates")) {
+                if (!"different".equals(row.path("conditionStatus").asText())) {
+                    draft = row.path("answer").asText();
+                    break;
+                }
+            }
+            if (draft.isEmpty()) { draft = text(candidates.get(0).source().payload(), "answer"); }
+            stage.put("draft", draft);
         } else {
-            // 历史 RFQ 命中按首条候选的适用条件状态推导结论，供前端自动预填应答结论。
+            // 历史 RFQ 命中按首条候选推导结论；存在硬冲突差异时强制降级为待确认。
             String condition = stage.path("candidates").path(0).path("conditionStatus").asText("not_specified");
-            stage.put("conclusion", List.of("different", "unverified").contains(condition) ? "有条件 Comply" : "Comply");
+            boolean risky = riskyFlags(stage.path("candidates").path(0).path("diffFlags"));
+            stage.put("conclusion", risky ? "待确认"
+                    : List.of("different", "unverified").contains(condition) ? "有条件 Comply" : "Comply");
         }
         return stage;
     }
 
-    private List<Candidate> scoreCandidates(Input input, String library, Scope scope, List<String> ids, Diagnostics diag) {
+    private List<Candidate> scoreCandidates(Input input, String library, Scope scope, Set<String> ids,
+            Map<String, Double> semanticScores, Diagnostics diag) {
         String requirement = text(input.snapshot(), "text");
         String customer = text(input.snapshot(), "customer");
         var models = models(input.snapshot());
+        String verified = text(input.snapshot().path("context"), "verifiedConditions");
         double threshold = input.threshold(library);
         var candidates = new ArrayList<Candidate>();
         for (String id : ids) {
             Source source = scope.sources().get(id);
+            if (source == null) {
+                diag.reject(id, "INDEX_VERSION_MISMATCH");
+                continue;
+            }
             // 无法在原件中定位的历史条款（无定位信息且非手工补录）不参与召回，覆盖存量已入索引的数据。
             if (HISTORY.equals(library) && !HistoryRecallScope.locatable(source.payload())) {
                 diag.reject(id, "NOT_LOCATABLE");
                 continue;
             }
-            double similarity = scorer.score(requirement, text(source.payload(), "requirement"));
-            String reason = contextReason(customer, models, source.payload());
+            var context = new MatchTextScorer.ScoreContext(customer, models, verified,
+                    text(source.payload(), "customer"), text(source.payload(), "model"),
+                    text(source.payload(), "conditions"));
+            var score = scorer.score(requirement, text(source.payload(), "requirement"),
+                    semanticScores.getOrDefault(id, 0.0), context);
+            double similarity = score.finalScore();
+            // 客户已由 scorer 软降权并标 CUSTOMER_DIFF，机型仍按互含硬裁剪。
+            String reason = modelReason(models, source.payload());
             if (reason.isEmpty()) {
                 reason = similarity == 0 ? "ZERO_SIMILARITY"
                         : similarity <= threshold ? "BELOW_THRESHOLD"
@@ -358,7 +411,7 @@ class MatchEvaluator {
             }
             diag.score(id, source.version(), similarity, reason);
             if (reason.isEmpty()) {
-                candidates.add(new Candidate(source, similarity));
+                candidates.add(new Candidate(source, similarity, score));
             }
         }
         candidates.sort(Comparator.comparingDouble(Candidate::similarity).reversed()
@@ -367,24 +420,16 @@ class MatchEvaluator {
     }
 
     /**
-     * 按客户/机型宽松裁剪召回：资料未维护客户或机型时不过滤（兼容存量数据），
-     * 两侧都有值且明确不符才排除；机型按互含判定以兼容简称与全称。
+     * 机型宽松裁剪召回：资料未维护机型时不过滤（兼容存量数据），
+     * 两侧都有值且明确不符才排除；按互含判定以兼容简称与全称。客户差异改由 scorer 软降权。
      */
-    private String contextReason(String customer, List<String> models, JsonNode payload) {
-        String sourceCustomer = text(payload, "customer");
-        if (!customer.isBlank() && !sourceCustomer.isBlank() && !sameText(customer, sourceCustomer)) {
-            return "CUSTOMER_MISMATCH";
-        }
+    private String modelReason(List<String> models, JsonNode payload) {
         String sourceModel = text(payload, "model");
         if (!models.isEmpty() && !sourceModel.isBlank()
                 && models.stream().noneMatch(model -> related(model, sourceModel))) {
             return "MODEL_MISMATCH";
         }
         return "";
-    }
-
-    private static boolean sameText(String left, String right) {
-        return left.strip().equalsIgnoreCase(right.strip());
     }
 
     private static boolean related(String model, String sourceModel) {
@@ -404,7 +449,7 @@ class MatchEvaluator {
     }
 
     private void writeCandidates(ObjectNode stage, List<Candidate> candidates, String verified, String library, Diagnostics diag) {
-        int limit = STANDARD.equals(library) ? 1 : 20;
+        int limit = STANDARD.equals(library) ? 5 : 20;
         diag.selected(limit, candidates);
         var rows = stage.putArray("candidates");
         for (int i = 0; i < candidates.size(); i++) {
@@ -416,10 +461,28 @@ class MatchEvaluator {
             var source = candidate.source();
             var row = rows.addObject().put("id", source.id()).put("version", source.version())
                     .put("businessSimilarity", candidate.similarity());
-            for (String field : List.of("title", "requirement", "answer", "conditions", "source", "documentId",
+            for (String field : List.of("title", "requirement", "originalText", "answer", "conditions", "source", "documentId",
                     "requirementAnchor", "answerAnchor", "clauseNo", "customer", "model")) {
                 if (source.payload().hasNonNull(field)) {
                     row.put(field, text(source.payload(), field));
+                }
+            }
+            // 默认写入本次混合精排明细；若离线数据自带结构化分值则透传覆盖，避免丢失已审核口径。
+            if (candidate.score() != null) {
+                var detail = row.putObject("scoreDetail");
+                detail.put("semantic", candidate.score().semanticScore())
+                        .put("lexical", candidate.score().lexicalScore())
+                        .put("context", candidate.score().contextBonus())
+                        .put("final", candidate.score().finalScore());
+                var flags = row.putArray("diffFlags");
+                candidate.score().diffFlags().forEach(flags::add);
+                if (!candidate.score().diffSummary().isBlank()) {
+                    row.put("diffSummary", candidate.score().diffSummary());
+                }
+            }
+            for (String field : List.of("scoreDetail", "diffFlags")) {
+                if (source.payload().hasNonNull(field)) {
+                    row.set(field, source.payload().get(field));
                 }
             }
             String conditions = text(source.payload(), "conditions");
@@ -550,6 +613,33 @@ class MatchEvaluator {
 
     private boolean incompatible(String known, String candidate) {
         return !known.isBlank() && !candidate.isBlank() && !known.strip().equals(candidate.strip());
+    }
+
+    /** 硬冲突差异：命中这些标签时结论强制降级为待确认，不自动填 Comply。 */
+    private static boolean riskyFlags(JsonNode flags) {
+        if (flags == null || !flags.isArray()) {
+            return false;
+        }
+        for (JsonNode flag : flags) {
+            if (List.of("NUMERIC_DIFF", "NEGATION_DIFF", "CONDITION_DIFF").contains(flag.asText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 文本库命中后是否仍需核验设备硬指标：启用能力库、尚未执行且上下文带设备指标。 */
+    private boolean shouldContinueToCapability(Input input, String library) {
+        if (CAPABILITY.equals(library) || !input.order().contains(CAPABILITY)) {
+            return false;
+        }
+        int capabilityIndex = input.order().indexOf(CAPABILITY);
+        int currentIndex = input.order().indexOf(library);
+        if (capabilityIndex <= currentIndex) {
+            return false;
+        }
+        var context = input.snapshot().path("context");
+        return context.path("devices").isArray() && !context.path("devices").isEmpty();
     }
 
     private JsonNode parse(String value) {

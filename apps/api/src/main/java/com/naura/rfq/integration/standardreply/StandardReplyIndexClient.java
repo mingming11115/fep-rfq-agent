@@ -97,7 +97,7 @@ public class StandardReplyIndexClient {
             if (!ids.contains(id) || !seen.add(id) || !version.isIntegralNumber() || !version.canConvertToInt() || version.asInt() < 1) {
                 throw new SearchFailure("INVALID_SEARCH_SCOPE", false);
             }
-            parsed.add(new SearchHit(id, version.asInt()));
+            parsed.add(new SearchHit(id, version.asInt(), hitScore(hit)));
         }
         String requestId = result.body().path("request_id").asText("");
         if (!requestId.matches("[A-Za-z0-9_.-]{1,128}")) {
@@ -106,7 +106,22 @@ public class StandardReplyIndexClient {
         return new SearchResult(List.copyOf(parsed), requestId, result.body().path("index_version").asLong(0));
     }
 
-    public record SearchHit(String id, int version) {}
+    /** score 为中台语义相似度（0~1）；兼容旧调用方只关心 id/version 的两参构造。 */
+    public record SearchHit(String id, int version, double score) {
+        public SearchHit(String id, int version) { this(id, version, 0); }
+    }
+
+    /**
+     * 解析中台语义分：优先 score，兼容 similarity；中台可能返回 0~100 百分制，归一到 0~1。
+     */
+    private static double hitScore(JsonNode hit) {
+        JsonNode raw = hit.hasNonNull("score") ? hit.path("score") : hit.path("similarity");
+        double score = raw.isNumber() ? raw.asDouble(0) : 0;
+        if (!Double.isFinite(score) || score <= 0) { return 0; }
+        if (score > 1) { score = score / 100.0; }
+        return Math.max(0, Math.min(1, score));
+    }
+
     public record SearchResult(List<SearchHit> hits, String requestId, long indexVersion) {}
 
     public static final class SearchFailure extends RuntimeException {
