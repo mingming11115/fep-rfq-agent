@@ -1,6 +1,6 @@
 import { UiButton } from './AntContent';
 import React,{useEffect,useState} from 'react';
-import {Drawer,Popover} from 'antd';
+import {Drawer,Popover,Tag} from 'antd';
 import { PageContainer } from '@ant-design/pro-components';
 import {ArrowLeft,FileOutput,FileText,ShieldCheck} from "./icons";
 export default function ProjectWorkspace({route,summary,project,actorRole,projectInfoPanel,taskContextError,onExitTask,children,onNavigate,onReturn,finalReviewGate,canSubmitFinalReview,canDownload,onLaunchFinalReview,onViewFinalReview}) {
@@ -16,7 +16,7 @@ export default function ProjectWorkspace({route,summary,project,actorRole,projec
  const isDetail=['response','settings','versions','reviews'].includes(route.page);
  const header=<PageContainer className="rfq-project-heading" ghost breadcrumb={false}
    onBack={onReturn} backIcon={<ArrowLeft size={16}/>}
-   title={<h1 className="rfq-page-title" title={project.name}>{project.name}</h1>}
+   title={<span className="rfq-project-title-group"><h1 className="rfq-page-title" title={project.name}>{project.name}</h1>{isDetail&&summary?.total>0&&<Tag className="rfq-project-progress-pill" color={summary.confirmed===summary.total?'success':'processing'}>已确认 {summary.confirmed}/{summary.total}</Tag>}</span>}
 
    extra={<>
      {isDetail&&projectInfoPanel&&<UiButton className="btn" aria-haspopup="dialog" aria-expanded={infoOpen} onClick={()=>setInfoOpen(true)}><FileText size={14}/>项目信息</UiButton>}
@@ -24,7 +24,7 @@ export default function ProjectWorkspace({route,summary,project,actorRole,projec
      {snapshot&&<UiButton className="btn" onClick={onViewFinalReview}><ShieldCheck size={14}/>{reviewInProgress?'查看最终评审':'评审记录'}</UiButton>}
      {route.page!=='export'&&(canExport
        ? <UiButton className="btn" onClick={()=>onNavigate('export')}>{exportLabel}</UiButton>
-       : <Popover key={`${project.id}:${actorRole}:${exportReason}`} content={exportReason} trigger="click" placement="bottomRight">
+       : <Popover key={`${project.id}:${actorRole}:${exportReason}`} content={exportReason} trigger={['hover','click']} placement="bottomRight">
            <UiButton className="btn ant-btn-disabled" aria-disabled="true">{exportLabel}</UiButton>
          </Popover>)}
    </>} />;
