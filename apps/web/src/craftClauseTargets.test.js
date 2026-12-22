@@ -65,3 +65,15 @@ test('Word table targets locate rows when extracted quotes omit trailing empty c
 
   assert.equal(craftClauseTargets(source,[row],'wordcraft',[table])[0].quote,'1 设计压力 2 MPa');
 });
+
+
+test('Word source quotes keep slashes in clauses and only trim legacy cell joins',()=>{
+  const source={projectId:'P',fileId:'F',sourceVersion:'1'};
+  const paragraph={id:'R1',projectId:'P',sourceFileId:'F',original:'x',
+    sourceRefs:[{anchor:'body/11/r1',quote:'3.1 EHS 安全规范 设备必须通过 SEMI S2 / S8 第三方安全认证，并在发货前提交完整评估报告。 ☐ ☐'}]};
+  const cell={id:'R2',projectId:'P',sourceFileId:'F',original:'x',
+    sourceRefs:[{anchor:'body/9/r1/c2',quote:'第一段说明 / 第二段更长的规格描述'}]};
+  const [p,c]=craftClauseTargets(source,[paragraph,cell],'wordcraft');
+  assert.equal(p.quote,'3.1 EHS 安全规范 设备必须通过 SEMI S2 / S8 第三方安全认证，并在发货前提交完整评估报告。 ☐ ☐');
+  assert.equal(c.quote,'第二段更长的规格描述');
+});

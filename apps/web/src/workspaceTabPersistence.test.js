@@ -75,7 +75,7 @@ test('MySQL SR previews approved clause results and downloads the Word body expo
  localStorage.setItem('fep-rfq-auth',JSON.stringify({token:'test-token',user:{id:actorId}}));
  const downloads=[];
  globalThis.fetch=async (url,options)=>{
-  downloads.push([url,options.headers.Authorization]);
+  downloads.push([url,options.headers.Authorization,options.method||'GET']);
   return new Response('annotated original',{headers:{'Content-Disposition':"attachment; filename*=UTF-8''%E5%AE%A2%E6%88%B7-%E6%AD%A3%E5%BC%8F%E5%BA%94%E7%AD%94.docx"}});
  };
  let file,filename;
@@ -89,8 +89,14 @@ test('MySQL SR previews approved clause results and downloads the Word body expo
  assert.doesNotMatch(h.host.textContent,/模板与映射|内部草稿|提交与定稿检查/);
  const preview=h.host.querySelector('tbody');
  assert.match(preview.textContent,/客户要求.*Comply.*批准的应答/);
- await act(async()=>button('导出文档',h.host).click());
- assert.deepEqual(downloads,[['/api/rfq/projects/P/snapshots/S/annotated-export?wordInBody=true','Bearer test-token']]);
+ await act(async()=>{button('导出文档',h.host).click();for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));});
+ const planCall=downloads.find(([url])=>String(url).endsWith('/export-plan'));
+ assert.ok(planCall,'导出前应先拉取每张表的导出计划');
+ await act(async()=>{button('确认导出',document).click();for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));});
+ const exportCall=downloads.find(([url])=>String(url).endsWith('/annotated-export'));
+ assert.equal(exportCall[0],'/api/rfq/projects/P/snapshots/S/annotated-export');
+ assert.equal(exportCall[1],'Bearer test-token');
+ assert.equal(exportCall[2],'POST');
  assert.equal(filename,'客户-正式应答.docx');
  assert.equal(await file.text(),'annotated original');
 

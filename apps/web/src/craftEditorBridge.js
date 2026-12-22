@@ -1,6 +1,6 @@
 import {createOriginalComments} from '../../../packages/craft-editors/site/original-comments.js';
 import {officeClauseTargets} from './officeClauseLink.js';
-import {craftClauseTargets} from './craftClauseTargets.js';
+import {craftClauseTargets,fallbackQuoteCandidates} from './craftClauseTargets.js';
 import {makeSourceAnchor} from './documentAnchors.js';
 import {mergeNativeComments,planCraftWrites,applyCraftBinding,markCraftSaved,craftCommentFingerprint} from './craftCommentSync.js';
 
@@ -9,7 +9,7 @@ const modifying=new Set(['draft','replyDraft','reply','delete','resolve','new','
 
 export function createCraftProjectEditor({frame,root,tools,source,reference,revision=0,user,engine,getContext,
   onCommentsChange,onState=()=>{},onError=()=>{},onDirty=()=>{},onSave=()=>{},onSelectAnchor=()=>{},onSelectComment=()=>{},onUnlinkedComment,externalSummaries=false}){
-  let alive=true,ready=false,file=null,sent=false,boundToken='',snapshot=null,busy=false,scheduled=false;
+  let alive=true,ready=false,file=null,sent=false,boundToken='',ignoringToken='',snapshot=null,busy=false,scheduled=false;
   let startupTimer=null;
   const clearStartupTimer=()=>{clearTimeout(startupTimer);startupTimer=null;};
   function startTimeout(duration,message){
@@ -17,7 +17,9 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
     startupTimer=setTimeout(()=>{if(alive&&!boundToken) { onError(message); }},duration);
   }
   let configuration='',failedConfiguration='',requestedSelection,minimumApplied=0,lastMutatingSequence=0,lastActive=null,lastBusinessSelection='',lastState='';
+  let suppressNextConfigureScroll=false,preserveScrollOnNextOpen=false;
   const associations={},failures=new Map(),draftNativeKeys=new Set(),newDraftKeys=new Set(),freshNativeKeys=new Set();let discussion=null,lastUnlinked='';
+  const fallbackQuotes=new Map(),fallbackAttempts=new Map();
   const discussionScope=()=>JSON.stringify([reference.id,boundToken]);
   function clearUnlinked(){if(lastUnlinked){lastUnlinked='';onUnlinkedComment?.({scope:discussionScope(),note:null});}}
   const context=()=>({...getContext(),source,documentId:reference.id,revision,engine,actor:user,associations,draftNativeKeys:[...draftNativeKeys],freshNativeKeys:[...freshNativeKeys]});
@@ -125,7 +127,8 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
     const value={ready:Boolean(boundToken),synchronizing:busy,outlineVisible:engine==='wordcraft'&&Boolean(snapshot?.outlineVisible),source:snapshot?.source||{status:'waiting'},
       editorToolsControlled:engine==='wordcraft'&&Boolean(snapshot?.editorToolsControlled),editorToolsVisible:engine==='wordcraft'&&Boolean(snapshot?.editorToolsVisible),
       documentOutline:{document:boundToken,revision:snapshot?.headingOutline?.revision??null,items:snapshot?.headingOutline?.items||[],ready:Boolean(boundToken),supported:engine==='wordcraft'&&Boolean(snapshot?.headingOutline)},
-      geometry:{selectedId:snapshot?.source?.selectedId,status:snapshot?.source?.status,clip:snapshot?.clip,ranges:snapshot?.sourceRanges||[]},
+      geometry:{selectedId:snapshot?.source?.selectedId,status:snapshot?.source?.status,clip:snapshot?.clip,ranges:snapshot?.sourceRanges||[],pages:snapshot?.pages||[]},
+      selectionRect:snapshot?.selection||null,
       nativeNotes:snapshot?.notes||[],nativeActiveId:snapshot?.active,hasTextSelection:snapshot?.hasTextSelection===true,
       unlinked:(merged.unlinked||[]).map(({id,nativeKey,text,author,reason})=>({id,nativeKey,text,author,reason})),conflicts:merged.conflicts||[]};
     const key=JSON.stringify(value);if(key!==lastState){lastState=key;onState(value);}
@@ -136,7 +139,11 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
     const targets=craftClauseTargets(source,c.rows,engine,c.sourceBlocks).map(({anchor,tag,...target})=>{
       const row=rowsById.get(target.id);
       const description=engine==='wordcraft'&&row?.requirementText?{description:row.requirementText}:{};
-      return {...target,title:row?.title||'',...description,page:Number.isFinite(Number(anchor.locator.page))?Math.max(0,Number(anchor.locator.page)-1):null,editable:Boolean(c.canEditRow?.(row))};
+      const override=fallbackQuotes.get(target.id);
+      const patched=override
+        ? {...target,quote:override,...(Array.isArray(target.sourceRefs)&&target.sourceRefs.length?{sourceRefs:target.sourceRefs.map((ref,idx)=>idx===0?{...ref,quote:override}:ref)}:{})}
+        : target;
+      return {...patched,title:row?.title||'',...description,page:Number.isFinite(Number(anchor.locator.page))?Math.max(0,Number(anchor.locator.page)-1):null,editable:Boolean(c.canEditRow?.(row))};
     });
     const linked=(c.comments||[]).filter(comment=>comment.nativeRef?.documentId===reference.id&&comment.nativeRef.key&&!comment.nativeDeleted).map(comment=>({nativeKey:comment.nativeRef.key,clauseId:comment.anchor.requirementId,...permissions({nativeKey:comment.nativeRef.key})}));
     for(const [nativeKey,clauseId] of Object.entries(associations))if(!linked.some(item=>item.nativeKey===nativeKey)) { linked.push({nativeKey,clauseId}); }
@@ -157,7 +164,11 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
         if(needsConfiguration&&failedConfiguration===key) { return; }
         requestedSelection=selectedId;
         if(needsConfiguration){
-          try{await command('configure',{...config,selectedId});configuration=key;failedConfiguration='';}
+          try{
+            const params={...config,selectedId};
+            if(suppressNextConfigureScroll){params.scroll=false;suppressNextConfigureScroll=false;}
+            await command('configure',params);configuration=key;failedConfiguration='';
+          }
           catch(error){ console.error('配置 Craft 批注同步失败', error); failedConfiguration=key;throw error;}
         }else if(selectedId&&snapshot.source?.selectedId!==selectedId){
           await command('locate',{id:selectedId});
@@ -165,6 +176,18 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
         if(!alive||(snapshot.applied||0)<minimumApplied) { return; }
         const latest=getContext();
         if(configuration!==JSON.stringify(configurationFor(latest))||selectedId!==latest.selectedAnchor?.requirementId) { return; }
+      }
+      // 若 wordcraft 因修订删除/插入拼接（如 500800）返回 missing，自动降级用最长干净子句重试定位。
+      if(engine==='wordcraft'&&selectedId&&snapshot.source?.selectedId===selectedId&&snapshot.source?.status==='missing'){
+        const baseTarget=craftClauseTargets(source,current.rows,engine,current.sourceBlocks).find(item=>item.id===selectedId);
+        const candidates=fallbackQuoteCandidates(baseTarget?.quote);
+        const nextIndex=fallbackAttempts.get(selectedId)||0;
+        if(nextIndex<candidates.length){
+          fallbackAttempts.set(selectedId,nextIndex+1);
+          fallbackQuotes.set(selectedId,candidates[nextIndex]);
+          schedule();
+          return;
+        }
       }
       const mergeContext={...context(),snapshot},merged=mergeNativeComments(mergeContext);
       if(merged.changed) { publish(comments=>mergeNativeComments({...mergeContext,comments}).comments); }
@@ -210,7 +233,9 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
     sent=true;
     startTimeout(60000,'文档打开超时，请点击重试；仍无法打开时请下载原件核对。');
     // Keep the local bytes for retry; transfer a copy into the editor.
-    const bytes=file.bytes.slice(0);frame.contentWindow.postMessage({type:engine+':open',name:file.name,bytes},location.origin,[bytes]);
+    const bytes=file.bytes.slice(0),preserveScroll=preserveScrollOnNextOpen&&engine==='wordcraft';
+    preserveScrollOnNextOpen=false;
+    frame.contentWindow.postMessage({type:engine+':open',name:file.name,bytes,...(preserveScroll?{preserveScroll:true}:{})},location.origin,[bytes]);
   }
   function receive(event){
     if(!alive||event.origin!==location.origin||event.source!==frame.contentWindow) { return; }
@@ -230,6 +255,8 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
     let payload;try{payload=typeof data.payload==='string'?JSON.parse(data.payload):data.payload;}catch{ console.error('解析编辑器批注数据失败'); onError('批注数据无法读取，请保留修改后重试');return;}
     if(kind==='reviewResult'){surface.receive(kind,payload);return;}
     if(!sent||!payload?.document||!Array.isArray(payload.notes)||payload.fileName!==file?.name) { return; }
+    if(ignoringToken&&payload.document===ignoringToken) { return; }
+    if(ignoringToken&&payload.document!==ignoringToken) { ignoringToken=''; }
     if(boundToken&&payload.document!==boundToken){onError('编辑器已切换到其他文件，请从项目入口打开原件');return;}
     if(snapshot&&(payload.applied||0)<(snapshot.applied||0)) { return; }
     clearStartupTimer();boundToken=payload.document;
@@ -252,7 +279,22 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
   window.addEventListener('message',receive);
   const api={
     checkpointCovers,
-    open(name,bytes){file={name,bytes};startTimeout(180000,'编辑器资源加载超时，请检查网络连接并点击重试。');sendFile();},refresh(){failedConfiguration='';schedule();},
+    open(name,bytes){file={name,bytes};startTimeout(180000,'编辑器资源加载超时，请检查网络连接并点击重试。');sendFile();},
+    reloadBytes(name,bytes,nextRevision){
+      if(!alive||!ready) { return false; }
+      if(Number.isSafeInteger(nextRevision)&&nextRevision>=0) { revision=nextRevision; }
+      ignoringToken=boundToken;
+      boundToken='';snapshot=null;configuration='';failedConfiguration='';
+      requestedSelection=undefined;minimumApplied=0;sent=false;
+      fallbackQuotes.clear();fallbackAttempts.clear();
+      file={name,bytes};
+      // A reload swaps the document bytes under the same file: keep the page where it was and do
+      // not let the configuration that follows scroll the located clause back to the top.
+      suppressNextConfigureScroll=true;preserveScrollOnNextOpen=true;
+      sendFile();
+      return true;
+    },
+    refresh(){failedConfiguration='';schedule();},
     save:()=>command('save',{}),setVisible:value=>surface.setVisible(value),
     readSelection:()=>command('selection',{}),
     setOutline:visible=>engine==='wordcraft'?command('outline',{visible}):Promise.reject(new Error('当前编辑器不支持 Word 文档目录')),
