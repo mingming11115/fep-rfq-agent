@@ -103,17 +103,77 @@ public class BusinessRecordController {
     public ResponseEntity<byte[]> annotatedExport(@PathVariable String projectId, @PathVariable String snapshotId,
             @RequestParam(defaultValue = "false") boolean wordInBody) throws IOException {
         try {
-            var file = exports.download(CurrentUserHolder.require(), projectId, snapshotId, wordInBody);
-            return ResponseEntity.ok()
-                    .header("Cache-Control", "no-store")
-                    .header("X-Content-Type-Options", "nosniff")
-                    .header("Content-Disposition", ContentDisposition.attachment().filename(file.name(), StandardCharsets.UTF_8).build().toString())
-                    .contentType(MediaType.parseMediaType(file.contentType()))
-                    .contentLength(file.bytes().length)
-                    .body(file.bytes());
+            return download(exports.download(CurrentUserHolder.require(), projectId, snapshotId, wordInBody));
         } catch (Exception exception) {
             log.error("Request failed in annotatedExport", exception);
             throw exception;
         }
+    }
+
+    /** 导出前确认：逐表返回识别出的策略与缩写映射，供前端展示并微调。 */
+    @PostMapping("/projects/{projectId}/snapshots/{snapshotId}/export-plan")
+    public ApiResponse<java.util.List<ApprovedDocumentExportService.DocumentPlanView>> exportPlan(
+            @PathVariable String projectId, @PathVariable String snapshotId) throws IOException {
+        try {
+            return ApiResponse.success(exports.exportPlan(CurrentUserHolder.require(), projectId, snapshotId));
+        } catch (Exception exception) {
+            log.error("Request failed in exportPlan", exception);
+            throw exception;
+        }
+    }
+
+    /** 正式导出：可携带前端确认后的计划（fileId 为空表示对所有原件生效）。 */
+    @PostMapping("/projects/{projectId}/snapshots/{snapshotId}/annotated-export")
+    public ResponseEntity<byte[]> annotatedExportWithPlans(@PathVariable String projectId, @PathVariable String snapshotId,
+            @RequestBody(required = false) ExportRequest request) throws IOException {
+        try {
+            boolean wordInBody = request == null || request.wordInBody() == null || request.wordInBody();
+            return download(exports.download(CurrentUserHolder.require(), projectId, snapshotId, wordInBody,
+                    groupPlans(request == null ? null : request.plans())));
+        } catch (Exception exception) {
+            log.error("Request failed in annotatedExportWithPlans", exception);
+            throw exception;
+        }
+    }
+
+    /** 前端微调后的计划条目；fileId 为空时对所有本文档的该表生效。 */
+    public record PlanEntry(String fileId, Integer tableIndex, String strategy, Integer conclusionCol,
+            Integer remarkCol, Map<String, Integer> checkboxCols, Map<String, String> valueMap,
+            String blankRemarkBehavior, Double confidence, String reason) {
+
+        com.naura.rfq.integration.export.TableExportPlan toPlan() {
+            return new com.naura.rfq.integration.export.TableExportPlan(tableIndex == null ? 0 : tableIndex,
+                    strategy, conclusionCol == null ? -1 : conclusionCol, remarkCol == null ? -1 : remarkCol,
+                    checkboxCols == null ? Map.of() : checkboxCols, valueMap == null ? Map.of() : valueMap,
+                    blankRemarkBehavior, confidence == null ? 0 : confidence, reason == null ? "" : reason);
+        }
+    }
+
+    public record ExportRequest(Boolean wordInBody, java.util.List<PlanEntry> plans) { }
+
+    private static Map<String, java.util.List<com.naura.rfq.integration.export.TableExportPlan>> groupPlans(
+            java.util.List<PlanEntry> plans) {
+        Map<String, java.util.List<com.naura.rfq.integration.export.TableExportPlan>> grouped = new java.util.LinkedHashMap<>();
+        if (plans == null) {
+            return grouped;
+        }
+        for (PlanEntry entry : plans) {
+            if (entry == null) { continue; }
+            String key = entry.fileId() == null ? "" : entry.fileId();
+            grouped.computeIfAbsent(key, ignored -> new java.util.ArrayList<>()).add(entry.toPlan());
+        }
+        return grouped;
+    }
+
+    private static ResponseEntity<byte[]> download(ApprovedDocumentExportService.ExportFile file) {
+        var summary = file.summary();
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("X-Export-Summary", summary == null ? "" : summary.header())
+                .header("Content-Disposition", ContentDisposition.attachment().filename(file.name(), StandardCharsets.UTF_8).build().toString())
+                .contentType(MediaType.parseMediaType(file.contentType()))
+                .contentLength(file.bytes().length)
+                .body(file.bytes());
     }
 }

@@ -2,13 +2,16 @@ package com.naura.rfq.controller;
 
 import com.naura.rfq.common.api.ApiResponse;
 import com.naura.rfq.config.properties.OfficeProperties;
+import com.naura.rfq.integration.export.AnnotatedOriginal;
 import com.naura.rfq.service.OfficeDocumentService;
 import com.naura.rfq.storage.OfficeFileStore;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import org.springframework.web.bind.annotation.RequestBody;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
@@ -112,6 +115,36 @@ public class CraftDocumentController {
             return metadata(service.saveCraftReview(id, access, revision, bytes));
         } catch (Exception exception) {
             log.error("Request failed in save", exception);
+            throw exception;
+        }
+    }
+
+    public record SyncAnswerItem(String anchor, String quote, String conclusion, String remark, boolean indexedWordSource) {}
+    public record SyncAnswersRequest(List<SyncAnswerItem> answers) {}
+
+    @PostMapping("/documents/{id}/sync-answers")
+    public ResponseEntity<?> syncAnswers(@PathVariable String id,
+                                         @RequestHeader(value = "X-Craft-Access", required = false) String access,
+                                         @RequestBody(required = false) SyncAnswersRequest body) throws IOException {
+        try {
+            store.authorize(id, access);
+            List<SyncAnswerItem> items = body == null || body.answers() == null ? List.of() : body.answers();
+            List<AnnotatedOriginal.Note> notes = items.stream()
+                    .filter(item -> item != null && item.conclusion() != null && !item.conclusion().isBlank())
+                    .map(item -> {
+                        String remark = item.remark() == null ? "" : item.remark().strip();
+                        String text = remark.isEmpty() ? item.conclusion() : item.conclusion() + "：" + remark;
+                        return new AnnotatedOriginal.Note(
+                                item.anchor() == null ? "" : item.anchor(),
+                                item.quote() == null ? "" : item.quote(),
+                                text,
+                                item.conclusion(),
+                                remark,
+                                item.indexedWordSource());
+                    }).toList();
+            return metadata(service.syncCraftAnswers(id, access, notes));
+        } catch (Exception exception) {
+            log.error("Request failed in syncAnswers", exception);
             throw exception;
         }
     }

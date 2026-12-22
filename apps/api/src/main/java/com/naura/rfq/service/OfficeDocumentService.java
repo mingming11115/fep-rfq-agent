@@ -3,9 +3,11 @@ package com.naura.rfq.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.naura.rfq.config.properties.OfficeProperties;
+import com.naura.rfq.integration.export.AnnotatedOriginal;
 import com.naura.rfq.security.OfficeJwt;
 import com.naura.rfq.storage.OfficeFileStore;
 import java.io.*;
+import java.nio.file.Files;
 import java.net.URI;
 import java.net.http.*;
 import java.security.SecureRandom;
@@ -78,6 +80,40 @@ public class OfficeDocumentService {
                     before.accessHash(), newKey(), revision, Instant.now().toString(), "", digest, "", List.of());
             store.save(after, bytes);
             return metadata(after);
+        }
+    }
+
+    /** 将右侧表单应答结论与备注实时回填到 Craft 批阅副本（勾选框打勾/下拉选值/分列填字）。 */
+    public Map<String, Object> syncCraftAnswers(String id, String access, List<AnnotatedOriginal.Note> notes)
+            throws IOException {
+        synchronized (locks.computeIfAbsent(id, unused -> new Object())) {
+            var before = store.authorize(id, access);
+            if (!"docx".equals(before.fileType()) || notes == null || notes.isEmpty()) {
+                var out = metadata(before);
+                out.put("syncedCount", 0);
+                return out;
+            }
+            byte[] current = Files.readAllBytes(store.file(before, false));
+            var result = AnnotatedOriginal.wordWithAnswersBestEffort(current, notes);
+            int syncedCount = result.report().filledControl() + result.report().filledText();
+            // 没有任何条目实际回填成功时，不重新落盘（避免 POI 重打包 ZIP 时间戳变化导致 revision 空增与前端无意义重载）。
+            if (syncedCount == 0 && result.report().fallbackComments() == 0) {
+                var out = metadata(before);
+                out.put("syncedCount", 0);
+                return out;
+            }
+            byte[] updated = result.bytes();
+            String digest = OfficeFileStore.hash(updated);
+            long revision = before.revision() + (digest.equals(before.digest()) ? 0 : 1);
+            var after = new OfficeFileStore.Document(before.id(), before.name(), before.fileType(), before.projectId(),
+                    before.fileId(), before.sourceVersion(), before.accessHash(), newKey(), revision,
+                    Instant.now().toString(), "", digest, "", List.of());
+            if (!digest.equals(before.digest())) {
+                store.save(after, updated);
+            }
+            var out = metadata(digest.equals(before.digest()) ? before : after);
+            out.put("syncedCount", syncedCount);
+            return out;
         }
     }
     public Map<String, Object> metadata(OfficeFileStore.Document d) {
