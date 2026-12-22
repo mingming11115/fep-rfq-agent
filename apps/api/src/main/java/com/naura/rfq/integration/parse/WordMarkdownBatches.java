@@ -1,8 +1,10 @@
 package com.naura.rfq.integration.parse;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -12,8 +14,17 @@ final class WordMarkdownBatches {
 
     private final List<Part> parts = new ArrayList<>();
     private final Set<Integer> tableHeaders = new HashSet<>();
+    private final int[] atomicEnd;
 
     WordMarkdownBatches(String markdown) {
+        this(markdown, List.of());
+    }
+
+    WordMarkdownBatches(WordMarkdownReader.Content content) {
+        this(content.markdown(), content.atomicSourceGroups());
+    }
+
+    private WordMarkdownBatches(String markdown, List<Set<Integer>> atomicSourceGroups) {
         List<String> lines = markdown.lines().toList();
         var text = new StringBuilder();
         int tableHeader = -1;
@@ -37,13 +48,54 @@ final class WordMarkdownBatches {
                 tableHeader = parts.size();
                 tableHeaders.addAll(sources);
             }
-            parts.add(new Part(text.toString(), sources, tableHeader));
+            parts.add(new Part(text.toString(), sources, tableHeader, line.stripLeading().startsWith("#")));
             text.setLength(0);
         }
         if (!parts.isEmpty() && !text.isEmpty()) {
             var last = parts.remove(parts.size() - 1);
-            parts.add(new Part(last.markdown() + text, last.sources(), last.tableHeader()));
+            parts.add(new Part(last.markdown() + text, last.sources(), last.tableHeader(), last.heading()));
         }
+        atomicEnd = atomicEnds(atomicSourceGroups);
+    }
+
+    private int[] atomicEnds(List<Set<Integer>> groups) {
+        int[] ends = new int[parts.size()];
+        for (int index = 0; index < ends.length; index++) { ends[index] = index; }
+        if (groups.isEmpty()) { return ends; }
+        Map<Integer, Integer> sourceParts = new HashMap<>();
+        for (int part = 0; part < parts.size(); part++) {
+            for (int source : parts.get(part).sources()) { sourceParts.put(source, part); }
+        }
+        int[] parent = new int[parts.size()];
+        for (int index = 0; index < parent.length; index++) { parent[index] = index; }
+        for (var group : groups) {
+            Integer first = null;
+            for (int source : group) {
+                Integer part = sourceParts.get(source);
+                if (part == null) { continue; }
+                if (first == null) { first = part; } else { union(parent, first, part); }
+            }
+        }
+        Map<Integer, Integer> lastByRoot = new HashMap<>();
+        for (int part = 0; part < parts.size(); part++) {
+            int root = root(parent, part);
+            lastByRoot.merge(root, part, Math::max);
+        }
+        for (int part = 0; part < parts.size(); part++) { ends[part] = lastByRoot.get(root(parent, part)); }
+        return ends;
+    }
+
+    private static void union(int[] parent, int left, int right) {
+        int leftRoot = root(parent, left), rightRoot = root(parent, right);
+        if (leftRoot != rightRoot) { parent[rightRoot] = leftRoot; }
+    }
+
+    private static int root(int[] parent, int value) {
+        while (parent[value] != value) {
+            parent[value] = parent[parent[value]];
+            value = parent[value];
+        }
+        return value;
     }
 
     int size() {
@@ -60,8 +112,16 @@ final class WordMarkdownBatches {
         // Leave room for adjacent source blocks and the table header.
         int target = maxChars - maxChars / 4;
         do {
-            chars += parts.get(end++).markdown().length();
-        } while (end < size() && end - start < maxBlocks && chars + parts.get(end).markdown().length() <= target);
+            int proposed = Math.max(end + 1, atomicEnd[end] + 1);
+            int added = 0;
+            for (int index = end; index < proposed; index++) { added += parts.get(index).markdown().length(); }
+            boolean splitsLimits = end > start && (proposed - start > maxBlocks || chars + added > target);
+            boolean headingBoundary = end > start && parts.get(end).heading();
+            if (splitsLimits || headingBoundary) { break; }
+            chars += added;
+            end = proposed;
+        } while (end < size() && end - start < maxBlocks && chars + parts.get(end).markdown().length() <= target
+                && !(end > start && parts.get(end).heading()));
         return end;
     }
 
@@ -102,5 +162,5 @@ final class WordMarkdownBatches {
 
     record Batch(String markdown, Set<Integer> visible, Set<Integer> primary) { }
 
-    private record Part(String markdown, Set<Integer> sources, int tableHeader) { }
+    private record Part(String markdown, Set<Integer> sources, int tableHeader, boolean heading) { }
 }
