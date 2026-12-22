@@ -11,7 +11,7 @@ index 653ae11..c9244e1 100644
   "wordcraft-geom",
  ]
 diff --git a/apps/wordcraft-web/src/host.rs b/apps/wordcraft-web/src/host.rs
-index 5977fd8..49598e0 100644
+index 5977fd8..41a3b1d 100644
 --- a/apps/wordcraft-web/src/host.rs
 +++ b/apps/wordcraft-web/src/host.rs
 @@ -1,20 +1,14 @@
@@ -80,7 +80,7 @@ index 5977fd8..49598e0 100644
  /// The largest document taken from the host page, refused before it is copied.
  const MAX_OPEN_BYTES: u64 = 512 << 20;
  
-@@ -49,31 +41,60 @@ const MAX_AUTHOR_CHARS: usize = 200;
+@@ -49,31 +41,61 @@ const MAX_AUTHOR_CHARS: usize = 200;
  
  #[derive(Clone)]
  pub struct Bridge {
@@ -129,7 +129,9 @@ index 5977fd8..49598e0 100644
 +    /// Hand saved and exported files to the parent instead of downloading them, report unsaved
      /// changes to it, and hear the files it sends.
      pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
-         self.listen(inbox, ctx);
+-        self.listen(inbox, ctx);
++        let preserve_open_scroll = services.preserve_open_scroll.get_or_insert_with(Default::default).clone();
++        self.listen(inbox, preserve_open_scroll, ctx);
          let bridge = self.clone();
          services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| bridge.post_save(name, bytes, save_as)));
 -        // Anything else that would download goes to the host too.
@@ -151,7 +153,7 @@ index 5977fd8..49598e0 100644
      }
  
      /// `?author=`: the host's name for the user signs comments and tracked changes.
-@@ -85,43 +106,128 @@ impl Bridge {
+@@ -85,43 +107,132 @@ impl Bridge {
      }
  
      pub fn post_ready(&self) {
@@ -216,11 +218,13 @@ index 5977fd8..49598e0 100644
      }
  
 -    /// Hear `wordcraft:open` and queue the file like a dropped one.
-+    /// Hear `wordcraft:open` from the parent and queue the file like a dropped one.
-     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
+-    fn listen(&self, inbox: Inbox, ctx: egui::Context) {
 -        self.host.listen(move |message| {
 -            if let Message::Open { name, data } = message {
 -                deliver_open(&inbox, &ctx, &name, &data);
++    /// Hear `wordcraft:open` from the parent and queue the file like a dropped one.
++    /// `preserveScroll: true` asks the app to keep the page where it was across the replacement.
++    fn listen(&self, inbox: Inbox, preserve_open_scroll: std::sync::Arc<std::sync::atomic::AtomicBool>, ctx: egui::Context) {
 +        let parent = self.parent.clone();
 +        let origin = self.origin.clone();
 +        let review_actions = self.review_actions.clone();
@@ -249,7 +253,10 @@ index 5977fd8..49598e0 100644
 +                log::warn!("host file is over the {MAX_OPEN_BYTES} byte host open limit; not opened");
 +                return;
 +            }
++            let preserve_scroll =
++                js_sys::Reflect::get(&data, &JsValue::from_str("preserveScroll")).ok().and_then(|value| value.as_bool()).unwrap_or(false);
 +            *review_context.borrow_mut() = None;
++            preserve_open_scroll.store(preserve_scroll, std::sync::atomic::Ordering::Relaxed);
 +            inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
 +            ctx.request_repaint();
          });
@@ -408,10 +415,10 @@ index 088bd3b..dbf65aa 100644
  /// whitespace character out.
 diff --git a/crates/engine/src/host_access.rs b/crates/engine/src/host_access.rs
 new file mode 100644
-index 0000000..d8766d6
+index 0000000..df7773b
 --- /dev/null
 +++ b/crates/engine/src/host_access.rs
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,304 @@
 +//! Ephemeral host permissions. These never become document protection or exported metadata.
 +use crate::{CmdError, Session};
 +use serde_json::Value;
@@ -485,6 +492,58 @@ index 0000000..d8766d6
 +                Pos::new(story, path, off + wordcraft_doc::para::OBJ.len_utf8()))]);
 +        }
 +        self.host_quote_matches_in(quote, story, &path)
++    }
++
++    /// Structural range of a Word source anchor: the whole paragraph, table row or table cell the
++    /// anchor names, independent of the stored quote text. `None` when the anchor does not name a
++    /// structural block (text selections, images, bare tables), so callers keep literal matching.
++    pub fn host_anchor_range(&self, anchor: &str) -> Result<Option<(Pos, Pos)>, String> {
++        use wordcraft_doc::{PartKind, Path};
++        let invalid = || "invalid Word source anchor".to_string();
++        if anchor.strip_prefix("selection:word:").is_some() {
++            return Ok(None);
++        }
++        let mut segments = anchor.split('/');
++        let story = match segments.next() {
++            Some("body") => StoryRef::Body,
++            Some(kind @ ("footnote" | "endnote")) => {
++                let ordinal = segments.next().and_then(|n| n.parse::<usize>().ok()).ok_or_else(invalid)?;
++                let kind = if kind == "footnote" { PartKind::Footnote } else { PartKind::Endnote };
++                let Some((&id, _)) = self.doc.parts.iter().filter(|(_, part)| part.kind == kind).nth(ordinal) else {
++                    return Ok(None);
++                };
++                StoryRef::Part(id)
++            }
++            _ => return Err(invalid()),
++        };
++        let mut path = Vec::new();
++        for segment in segments {
++            if segment.starts_with("image-") {
++                return Ok(None);
++            }
++            path.push(segment.trim_start_matches(['r', 'c']).parse::<u32>().map_err(|_| invalid())?);
++        }
++        if path.is_empty() {
++            return Err(invalid());
++        }
++        let path = Path(path);
++        if let Some(para) = self.doc.para(story, &path) {
++            return Ok(Some((Pos::new(story, path.clone(), 0), Pos::new(story, path, para.text.len()))));
++        }
++        // Paths are [block] at story level and then table, row, cell, block per nesting level.
++        // A row prefix covers the paragraphs two levels below it; a cell one level below it.
++        let depth = path.0.len();
++        let paragraph_depth = match depth % 3 {
++            2 => depth + 2,
++            0 => depth + 1,
++            _ => return Ok(None),
++        };
++        let paths: Vec<_> = self.doc.para_paths(story).into_iter()
++            .filter(|candidate| candidate.0.starts_with(&path.0) && candidate.0.len() == paragraph_depth)
++            .collect();
++        let (Some(first), Some(last)) = (paths.first(), paths.last()) else { return Ok(None) };
++        let end = self.doc.para(story, last).map(|para| para.text.len()).unwrap_or(0);
++        Ok(Some((Pos::new(story, first.clone(), 0), Pos::new(story, last.clone(), end))))
 +    }
 +
 +    fn host_quote_matches_in(&self, quote: &str, story: StoryRef, prefix: &[u32]) -> Result<Vec<(Pos, Pos)>, String> {
@@ -574,7 +633,11 @@ index 0000000..d8766d6
 +        let mut matched = false;
 +        for (quote, anchor, editable) in &access.targets {
 +            let matches = match anchor {
-+                Some(anchor) => self.host_source_matches(anchor, quote),
++                Some(anchor) => match self.host_anchor_range(anchor) {
++                    Ok(Some(range)) => Ok(vec![range]),
++                    Ok(None) => self.host_source_matches(anchor, quote),
++                    Err(error) => Err(error),
++                },
 +                None => self.host_quote_matches(quote),
 +            };
 +            let Ok(found) = matches else { continue };
@@ -797,27 +860,116 @@ index 8efb2ce..6330050 100644
          if wasm && !small_ui_face {
              continue;
          }
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 64c38ee..d8e8dd8 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -459,7 +459,37 @@ impl WordApp {
+                 placed_picture = Self::placed_in_text(&r);
+                 r
+             } else {
+-                self.run("file.open", json!({"path": name, "data": wordcraft_engine::cmd::insert::base64_encode(&bytes)}))
++                let preserve = self
++                    .services
++                    .preserve_open_scroll
++                    .as_ref()
++                    .is_some_and(|flag| flag.swap(false, std::sync::atomic::Ordering::Relaxed));
++                let before = self.session.document_id();
++                let saved = preserve.then(|| {
++                    let max = self.canvas.scroll_max;
++                    let offset = self.canvas.scroll_offset;
++                    // Keep the relative position, not the raw offset: a review reload can change
++                    // the document height, and a raw offset clamped to the new range jumps to the
++                    // bottom. A ratio lands on the same part of the page in both documents.
++                    let ratio = egui::vec2(
++                        if max.x > 1.0 { (offset.x / max.x).clamp(0.0, 1.0) } else { 0.0 },
++                        if max.y > 1.0 { (offset.y / max.y).clamp(0.0, 1.0) } else { 0.0 },
++                    );
++                    (ratio, self.session.view.zoom, self.session.view.fit.clone())
++                });
++                let r = self.run("file.open", json!({"path": name, "data": wordcraft_engine::cmd::insert::base64_encode(&bytes)}));
++                if let Some((ratio, zoom, fit)) = saved
++                    && r.is_ok()
++                    && self.session.document_id() != before
++                {
++                    // Restored by the canvas once the replacement is shown; the zoom goes back now
++                    // because the opened document may carry its own saved zoom.
++                    self.canvas.restore_scroll_on_show = Some(ratio);
++                    let percent = f64::from((zoom * 100.0).round().clamp(10.0, 500.0));
++                    let value = if fit.is_empty() { json!(percent) } else { json!(fit) };
++                    let _ = self.run("view.zoom", json!({"value": value}));
++                }
++                r
+             };
+             if r.is_ok() {
+                 self.ui.backstage = false;
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index af20588..a564abc 100644
+index af20588..44d8801 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
-@@ -238,6 +238,8 @@ pub struct CanvasState {
+@@ -223,7 +223,7 @@ pub struct CanvasState {
+     pub(crate) auto_scroll: crate::autoscroll::AutoScroll,
+     /// The scroll offset and its maximum at the end of last frame.
+     pub(crate) scroll_offset: egui::Vec2,
+-    scroll_max: egui::Vec2,
++    pub(crate) scroll_max: egui::Vec2,
+     /// Explicit scroll position to apply on the next frame (reading navigation buttons/keys, a
+     /// window moving into another viewport).
+     pub(crate) scroll_request: Option<egui::Vec2>,
+@@ -238,6 +238,14 @@ pub struct CanvasState {
      pub cols: usize,
      /// The comment whose balloon is selected (its text is editable in place, like Word's).
      pub balloon: Option<u32>,
 +    /// A same-origin host renders the comment cards, using native document coordinates.
 +    pub host_comments: bool,
++    /// The host fits the page width once (`enable_host_review`); a later document shown in the
++    /// window keeps the zoom the page already had.
++    pub(crate) host_zoom_initialized: bool,
++    /// A replaced document (`wordcraft:open` with `preserveScroll`): the scroll position as a
++    /// fraction of the old scroll range, so a height change doesn't send the page to the bottom.
++    pub(crate) restore_scroll_on_show: Option<egui::Vec2>,
      /// Give the selected balloon's text field keyboard focus on its next frame.
      pub(crate) balloon_focus: bool,
      /// The selected balloon shows a reply field.
-@@ -457,6 +459,7 @@ impl Default for CanvasState {
+@@ -344,7 +352,9 @@ impl CanvasState {
+             canvas_rect: old.canvas_rect,
+             read_viewport: old.read_viewport,
+             web_viewport: old.web_viewport,
+-            scroll_to_caret: !seen,
++            scroll_to_caret: !seen && old.restore_scroll_on_show.is_none(),
++            host_zoom_initialized: old.host_zoom_initialized,
++            restore_scroll_on_show: old.restore_scroll_on_show,
+             ime_reset,
+             ..CanvasState::default()
+         };
+@@ -457,6 +467,9 @@ impl Default for CanvasState {
              sync_out: 0.0,
              cols: 1,
              balloon: None,
 +            host_comments: false,
++            host_zoom_initialized: false,
++            restore_scroll_on_show: None,
              balloon_focus: false,
              balloon_reply: false,
              balloon_h: 0.0,
+@@ -1531,6 +1544,17 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+     let full = ui.available_rect_before_wrap();
+     let layout = prepare_layout(app, ui, full);
+     let view = prepare_view(app, ui, full, &layout);
++    // A document replaced in place comes back to the same part of the page, not to the top,
++    // the caret, or (when the new document is shorter) the very bottom.
++    if let Some(ratio) = app.canvas.restore_scroll_on_show.take() {
++        // A freshly shown document has no measured scroll range yet (`scroll_max` is still zero):
++        // measure against this frame's geometry, or configure_scroll_area cuts the offset to zero.
++        let max = (view.geo.size - view.area.size()).max(egui::Vec2::ZERO);
++        app.canvas.scroll_max = max;
++        app.canvas.scroll_request = Some(egui::vec2(ratio.x * max.x, ratio.y * max.y));
++        app.canvas.scroll_to_caret = false;
++        app.canvas.nav_to_caret = false;
++    }
+     let scroll_target = if hold_scroll_for_preview(app) { None } else { update_caret_scroll(app, &view) };
+     let motion = scroll_motion(app, ui, full, &view);
+     let (scroll_area, scroll_base) = configure_scroll_area(app, ui, &view, motion);
 diff --git a/crates/ui-egui/src/canvas/balloons.rs b/crates/ui-egui/src/canvas/balloons.rs
 index e97a955..1508651 100644
 --- a/crates/ui-egui/src/canvas/balloons.rs
@@ -1258,10 +1410,10 @@ index c43e016..4edf71e 100644
      }
 diff --git a/crates/ui-egui/src/panes/host_project.rs b/crates/ui-egui/src/panes/host_project.rs
 new file mode 100644
-index 0000000..652d9f0
+index 0000000..b061891
 --- /dev/null
 +++ b/crates/ui-egui/src/panes/host_project.rs
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,484 @@
 +//! RFQ clause navigation and bidirectional comment writes; host metadata stays outside DOCX.
 +use super::*;
 +use std::collections::{BTreeMap, BTreeSet};
@@ -1484,24 +1636,31 @@ index 0000000..652d9f0
 +        }
 +        self.sync_host_project();
 +        if let Some(id) = params.get("selectedId").and_then(Value::as_str) {
-+            return self.locate_host_clause(id);
++            // `scroll: false` keeps the page still; a configuration that reselects the clause
++            // already located does not scroll either, so a re-sent configuration cannot pull the
++            // page back to the clause's top.
++            let scroll = params.get("scroll").and_then(Value::as_bool).unwrap_or(true)
++                && self.comment_drafts.project.selected.as_deref() != Some(id);
++            return self.locate_host_clause_source(id, 0, scroll);
 +        }
 +        Ok(json!({}))
-+    }
-+    pub(super) fn locate_host_clause(&mut self, id: &str) -> Result<Value, String> {
-+        self.locate_host_clause_source(id, 0)
 +    }
 +
 +    fn host_target_matches(session: &wordcraft_engine::Session, target: &Value, index: usize) -> Result<Vec<(Pos, Pos)>, String> {
 +        if let Some(refs) = target.get("sourceRefs").and_then(Value::as_array) {
 +            let Some(source) = refs.get(index) else { return Ok(Vec::new()) };
-+            return session.host_source_matches(source.get("anchor").and_then(Value::as_str).ok_or("missing source anchor")?,
-+                source.get("quote").and_then(Value::as_str).ok_or("missing source quote")?);
++            let anchor = source.get("anchor").and_then(Value::as_str).ok_or("missing source anchor")?;
++            // A structural anchor highlights the whole clause block (paragraph / cell / row), so
++            // historic or partially cleaned quotes can never shrink the highlight to a fragment.
++            if let Some(range) = session.host_anchor_range(anchor)? {
++                return Ok(vec![range]);
++            }
++            return session.host_source_matches(anchor, source.get("quote").and_then(Value::as_str).ok_or("missing source quote")?);
 +        }
 +        session.host_quote_matches(target.get("quote").and_then(Value::as_str).unwrap_or(""))
 +    }
 +
-+    pub(super) fn locate_host_clause_source(&mut self, id: &str, index: usize) -> Result<Value, String> {
++    pub(super) fn locate_host_clause_source(&mut self, id: &str, index: usize, scroll: bool) -> Result<Value, String> {
 +        self.sync_host_project();
 +        let target = self.comment_drafts.project.targets.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(id)).ok_or("unknown clause")?;
 +        let mut result = Self::host_target_matches(&self.session, target, index);
@@ -1519,8 +1678,13 @@ index 0000000..652d9f0
 +            Ok(matches) if matches.len() == 1 => {
 +                if let Some((a, b)) = matches.first() {
 +                    self.session.sel = wordcraft_engine::Selection { anchor: a.clone(), focus: b.clone() };
-+                    self.canvas.scroll_to_caret = true;
-+                    self.canvas.nav_to_caret = true;
++                    if scroll {
++                        self.canvas.scroll_to_caret = true;
++                        self.canvas.nav_to_caret = true;
++                    } else {
++                        self.canvas.scroll_to_caret = false;
++                        self.canvas.nav_to_caret = false;
++                    }
 +                }
 +                "matched"
 +            }
@@ -1736,10 +1900,10 @@ index 0000000..652d9f0
 +}
 diff --git a/crates/ui-egui/src/panes/host_project_tests.rs b/crates/ui-egui/src/panes/host_project_tests.rs
 new file mode 100644
-index 0000000..c7bed1a
+index 0000000..5aab17b
 --- /dev/null
 +++ b/crates/ui-egui/src/panes/host_project_tests.rs
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,238 @@
 +use super::*;
 +
 +#[test]
@@ -1800,6 +1964,35 @@ index 0000000..c7bed1a
 +    a.session.sel = wordcraft_engine::Selection::caret(at);
 +    assert_eq!(a.host_review_snapshot(1.0)["source"]["selectedId"], "c1");
 +}
++#[test]
++fn project_word_configure_scroll_false_locates_highlight_without_scrolling_the_page() {
++    let mut a = app("Unique clause Repeated Repeated");
++    a.canvas.scroll_to_caret = true;
++    a.canvas.nav_to_caret = true;
++    command(
++        &mut a,
++        "configure",
++        json!({"editable":true,"editDocument":false,"scroll":false,
++            "targets":[{"id":"c1","quote":"Unique clause","editable":true},{"id":"c2","quote":"Repeated","editable":false}],"selectedId":"c1"}),
++    )
++    .unwrap();
++    let source = a.host_review_snapshot(1.0)["source"].clone();
++    assert_eq!(source["selectedId"], "c1");
++    assert_eq!(source["status"], "matched");
++    assert!(a.comment_drafts.project.located_range.is_some(), "a scroll: false locate still highlights the clause");
++    assert!(!a.canvas.scroll_to_caret && !a.canvas.nav_to_caret, "scroll: false leaves the page where it was");
++    // Reselecting the same clause through another configuration does not scroll either; a
++    // different clause still brings the page to it.
++    a.canvas.scroll_to_caret = false;
++    a.canvas.nav_to_caret = false;
++    command(&mut a, "configure", json!({"targets":[{"id":"c1","quote":"Unique clause"},{"id":"c2","quote":"Repeated"}],"selectedId":"c1"})).unwrap();
++    assert!(!a.canvas.scroll_to_caret && !a.canvas.nav_to_caret);
++    command(&mut a, "configure", json!({"targets":[{"id":"c1","quote":"Unique clause"},{"id":"c2","quote":"Repeated"}],"selectedId":"c2"})).unwrap();
++    assert!(a.comment_drafts.project.selected.is_some());
++    assert_eq!(command(&mut a, "locate", json!({"id":"c1"})).unwrap()["status"], "matched");
++    assert!(a.canvas.scroll_to_caret && a.canvas.nav_to_caret, "locate scrolls by default");
++}
++
 +#[test]
 +fn project_word_locate_falls_back_to_fields_in_the_same_table_row() {
 +    use wordcraft_doc::{Block, Cell, StoryRef, Table};
@@ -1920,12 +2113,41 @@ index 0000000..c7bed1a
 +    command(&mut a, "flush", json!({})).unwrap();
 +    assert_eq!(a.host_review_snapshot(1.0)["notes"][0]["text"], "Inside the authorized range");
 +}
++
++#[test]
++fn project_word_source_anchor_selects_the_whole_paragraph_and_table_row() {
++    use wordcraft_doc::{Block, Cell, Path, StoryRef, Table};
++    let mut a = app("验收阶段要求：☒ FAT（出厂验收） ☐ 第三方机构认证");
++    let paragraph_len = a.session.doc.para(StoryRef::Body, &Path(vec![0])).unwrap().text.len();
++    command(&mut a, "configure", json!({"editable":true,"targets":[
++        {"id":"p","quote":"验收阶段要求：☒ FAT","sourceRefs":[{"anchor":"body/0","quote":"验收阶段要求：☒ FAT"}]}
++    ],"selectedId":"p"})).unwrap();
++    let (start, end) = a.session.sel.ordered();
++    assert_eq!((start.path.0.clone(), start.off), (vec![0], 0), "a partial quote still highlights from the paragraph start");
++    assert_eq!((end.path.0.clone(), end.off), (vec![0], paragraph_len), "the highlight reaches the paragraph end");
++
++    let mut table = Table::new(2, 3, 200.0);
++    for (row, cells) in table.rows.iter_mut().zip([
++        ["项目 Item", "规格", "应答"].as_slice(),
++        ["2.1 刻蚀均匀性", "片内均匀性 ≤ 2.5%", "☐ Comply ☐ Partial Comply"].as_slice(),
++    ]) {
++        row.cells = cells.iter().map(|text| Cell::with_text(text)).collect();
++    }
++    a.session.doc.body.push(std::sync::Arc::new(Block::Table(table)));
++    command(&mut a, "configure", json!({"editable":true,"targets":[
++        {"id":"row","quote":"刻蚀均匀性","sourceRefs":[{"anchor":"body/1/r1","quote":"刻蚀均匀性"}]}
++    ],"selectedId":"row"})).unwrap();
++    let (start, end) = a.session.sel.ordered();
++    assert_eq!(start.path.cell().map(|(_, row, cell)| (row, cell)), Some((1, 0)));
++    assert_eq!((start.off, end.off), (0, "☐ Comply ☐ Partial Comply".len()));
++    assert_eq!(end.path.cell().map(|(_, row, cell)| (row, cell)), Some((1, 2)), "the whole row is selected across its cells");
++}
 diff --git a/crates/ui-egui/src/panes/host_review.rs b/crates/ui-egui/src/panes/host_review.rs
 new file mode 100644
-index 0000000..5b9d1b2
+index 0000000..ceeab22
 --- /dev/null
 +++ b/crates/ui-egui/src/panes/host_review.rs
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,334 @@
 +//! Native data and commands for the host's existing Word-style comment surface.
 +use super::{Value, WordApp, comment_threads, commit_reply, drafts, flush_comment_drafts, json};
 +use std::collections::BTreeMap;
@@ -1953,7 +2175,10 @@ index 0000000..5b9d1b2
 +    pub fn enable_host_review(&mut self) {
 +        if !self.canvas.host_comments {
 +            let _ = self.session.run("view.webLayout", &json!({}));
-+            let _ = self.session.run("view.zoom", &json!({"value":"pageWidth"}));
++            if !self.canvas.host_zoom_initialized {
++                let _ = self.session.run("view.zoom", &json!({"value":"pageWidth"}));
++                self.canvas.host_zoom_initialized = true;
++            }
 +            self.ui.mini_toolbar = false;
 +            // Apply the hosted default once; later frames preserve a user's expansion.
 +            self.ui.ribbon_collapsed = true;
@@ -1991,8 +2216,14 @@ index 0000000..5b9d1b2
 +                self.set_host_editor_tools(visible);
 +                Ok(json!({"visible":visible}))
 +            }
-+            "locate" => self.locate_host_clause_source(p.get("id").and_then(Value::as_str).ok_or("missing clause id")?,
-+                p.get("sourceIndex").and_then(Value::as_u64).unwrap_or(0) as usize),
++            "locate" => {
++                let scroll = p.get("scroll").and_then(Value::as_bool).unwrap_or(true);
++                self.locate_host_clause_source(
++                    p.get("id").and_then(Value::as_str).ok_or("missing clause id")?,
++                    p.get("sourceIndex").and_then(Value::as_u64).unwrap_or(0) as usize,
++                    scroll,
++                )
++            }
 +            "outline" => {
 +                let visible = p.get("visible").and_then(Value::as_bool).ok_or("missing outline visibility")?;
 +                self.session.run("view.navigationPane", &json!({"value":visible})).map_err(|e| e.to_string())?;
@@ -2798,6 +3029,21 @@ index 0000000..4f2ec4d
 +        assert_eq!(h.state().ui.tab, tab);
 +    }
 +}
+diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
+index d9359b9..5d2c151 100644
+--- a/crates/ui-egui/src/services.rs
++++ b/crates/ui-egui/src/services.rs
+@@ -25,6 +25,10 @@ pub struct Services {
+     pub open_async: Option<Box<dyn Fn(&str)>>,
+     /// Web: files (name, bytes) delivered asynchronously (picker, drag and drop).
+     pub inbox: Option<Inbox>,
++    /// Web host (`?host=parent`): the next document arriving in `inbox` replaces the one on screen
++    /// after a `wordcraft:open` with `preserveScroll`; keep the page where it was (scroll offset
++    /// and zoom) instead of scrolling to the caret. The host bridge sets it, `drain_inbox` takes it.
++    pub preserve_open_scroll: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+     /// Web: pictures pasted from the browser's clipboard (the bytes; the name is ignored). Kept
+     /// apart from `inbox` because a paste only lands in the document when the page is the edit
+     /// target (#1349), where a dropped or opened file always lands.
 diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
 index 298c9ce..86e0c36 100644
 --- a/crates/ui-egui/src/theme.rs
