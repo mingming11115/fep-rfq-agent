@@ -51,7 +51,7 @@ public class DocxBlockReader implements DocumentBlockReader {
             List<RawBlock> blocks = new ArrayList<>();
             List<String> sections = new ArrayList<>();
             int[] images = {0};
-            readBody(document.getBodyElements(), blocks, sections, images, "body");
+            readBody(WordSourceBody.elements(document), blocks, sections, images, "body", new WordRichTextExtractor(document));
             return blocks;
         } catch (Exception exception) {
             log.error("读取 DOCX 文档失败 errorType={}", exception.getClass().getSimpleName());
@@ -60,13 +60,13 @@ public class DocxBlockReader implements DocumentBlockReader {
     }
 
     private void readBody(List<IBodyElement> elements, List<RawBlock> blocks, List<String> sections,
-            int[] images, String parentAnchor) {
+            int[] images, String parentAnchor, WordRichTextExtractor extractor) {
         int elementIndex = 0;
         for (IBodyElement element : elements) {
             String anchor = parentAnchor + "/" + elementIndex++;
             if (element instanceof XWPFParagraph paragraph) {
                 String rawText = paragraph.getText();
-                String text = clean(rawText);
+                String text = clean(extractor.read(paragraph).cleanValidText());
                 var layout = WordParagraphLayout.read(paragraph, rawText, headingLevel(paragraph.getStyle()));
                 int level = layout.headingLevel();
                 if (level > 0 && !text.isBlank()) {
@@ -78,10 +78,22 @@ public class DocxBlockReader implements DocumentBlockReader {
                 readPictures(paragraph, blocks, sections, images, anchor);
             } else if (element instanceof XWPFTable table) {
                 List<List<String>> rows = new ArrayList<>();
+                List<String> previous = List.of();
                 for (XWPFTableRow row : table.getRows()) {
-                    List<String> cells = row.getTableCells().stream().map(c -> clean(c.getText())).toList();
+                    var tableCells = WordSourceBody.cells(row);
+                    List<String> cells = new ArrayList<>();
+                    for (int cellIndex = 0; cellIndex < tableCells.size(); cellIndex++) {
+                        var cell = tableCells.get(cellIndex);
+                        String value = cellText(cell, extractor);
+                        var merge = cell.getCTTc().getTcPr() == null ? null : cell.getCTTc().getTcPr().getVMerge();
+                        if (merge != null && !merge.isSetVal() && cellIndex < previous.size()) {
+                            value = previous.get(cellIndex);
+                        }
+                        cells.add(value);
+                    }
                     if (cells.stream().anyMatch(c -> !c.isBlank())) {
                         rows.add(cells);
+                        previous = cells;
                     }
                 }
                 if (!rows.isEmpty()) {
@@ -90,10 +102,10 @@ public class DocxBlockReader implements DocumentBlockReader {
                 int rowIndex = 0;
                 for (XWPFTableRow row : table.getRows()) {
                     int cellIndex = 0;
-                    for (XWPFTableCell cell : row.getTableCells()) {
+                    for (XWPFTableCell cell : WordSourceBody.cells(row)) {
                         String cellAnchor = anchor + "/r" + rowIndex + "/c" + cellIndex++;
                         for (XWPFParagraph paragraph : cell.getParagraphs()) readPictures(paragraph, blocks, sections, images, cellAnchor);
-                        for (XWPFTable nested : cell.getTables()) readBody(List.of(nested), blocks, sections, images, cellAnchor + "/table");
+                        for (XWPFTable nested : cell.getTables()) readBody(List.of(nested), blocks, sections, images, cellAnchor + "/table", extractor);
                     }
                     rowIndex++;
                 }
@@ -163,7 +175,14 @@ public class DocxBlockReader implements DocumentBlockReader {
                 .trim();
     }
 
+    static String cellText(XWPFTableCell cell, WordRichTextExtractor extractor) {
+        return WordSourceBody.elements(cell).stream().filter(XWPFParagraph.class::isInstance)
+                .map(XWPFParagraph.class::cast).map(paragraph -> clean(extractor.read(paragraph).cleanValidText()))
+                .filter(value -> !value.isEmpty()).collect(Collectors.joining(" / "));
+    }
+
     public static String nativeParagraphText(XWPFParagraph paragraph) {
-        return paragraph.getParagraphText().replaceAll("\\[(?:footnote|endnote)Ref:-?\\d+]", "");
+        return new WordRichTextExtractor(paragraph.getDocument()).read(paragraph).cleanValidText()
+                .replaceAll("\\[(?:footnote|endnote)Ref:-?\\d+]", "");
     }
 }

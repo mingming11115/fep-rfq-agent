@@ -3,7 +3,6 @@ package com.naura.rfq.integration.parse;
 import static com.naura.rfq.integration.parse.DocxBlockReader.applyHeading;
 import static com.naura.rfq.integration.parse.DocxBlockReader.clean;
 import static com.naura.rfq.integration.parse.DocxBlockReader.headingLevel;
-import static com.naura.rfq.integration.parse.DocxBlockReader.nativeParagraphText;
 import static com.naura.rfq.integration.parse.DocxBlockReader.sectionPath;
 
 import com.naura.rfq.config.properties.ParseIntegrationProperties;
@@ -13,8 +12,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -44,10 +46,14 @@ public class WordMarkdownReader {
     }
 
     public record Content(String markdown, List<RawBlock> blocks, Set<Integer> availableSources,
-            List<String> issues) { }
+            List<String> issues, List<Set<Integer>> atomicSourceGroups) {
+        public Content(String markdown, List<RawBlock> blocks, Set<Integer> availableSources, List<String> issues) {
+            this(markdown, blocks, availableSources, issues, List.of());
+        }
+    }
 
     /** 标记与 markitdown 转换的中间产物：markdown 全文、来源标记前缀与来源块。 */
-    record Marked(String markdown, String prefix, List<RawBlock> sources) { }
+    record Marked(String markdown, String prefix, List<RawBlock> sources, List<Set<Integer>> atomicSourceGroups) { }
 
     /**
      * 读取 Word 并转成带来源标记的 Markdown；payloadTarget 非空且开关允许时，
@@ -56,7 +62,7 @@ public class WordMarkdownReader {
     public Content read(Path original, int maxBlocks, Path payloadTarget)
             throws IOException, DocumentReadException, InterruptedException {
         Marked marked = convertMarked(original, maxBlocks);
-        Content content = mapMarkdown(marked.markdown(), marked.prefix(), marked.sources());
+        Content content = mapMarkdown(marked.markdown(), marked.prefix(), marked.sources(), marked.atomicSourceGroups());
         savePayload(content.markdown(), payloadTarget);
         return content;
     }
@@ -70,7 +76,7 @@ public class WordMarkdownReader {
     public String saveMarkdown(Path original, int maxBlocks, Path payloadTarget)
             throws IOException, DocumentReadException, InterruptedException {
         Marked marked = convertMarked(original, maxBlocks);
-        String markdown = mapMarkdown(marked.markdown(), marked.prefix(), marked.sources()).markdown();
+        String markdown = mapMarkdown(marked.markdown(), marked.prefix(), marked.sources(), marked.atomicSourceGroups()).markdown();
         savePayload(markdown, payloadTarget);
         return markdown;
     }
@@ -86,18 +92,20 @@ public class WordMarkdownReader {
             var sources = new ArrayList<RawBlock>();
             var sections = new ArrayList<String>();
             var images = new int[1];
+            var atomicGroups = new ArrayList<Set<Integer>>();
             String prefix = "RFQSOURCE" + UUID.randomUUID().toString().replace("-", "") + "Z";
             try (var input = Files.newInputStream(original); var document = new XWPFDocument(input);
                     var output = Files.newOutputStream(marked)) {
-                mark(WordSourceBody.elements(document), "body", prefix, sections, sources, images);
-                markNotes(document.getFootnotes(), "footnote", prefix, sources, images);
-                markNotes(document.getEndnotes(), "endnote", prefix, sources, images);
+                var extractor = new WordRichTextExtractor(document);
+                mark(WordSourceBody.elements(document), "body", prefix, sections, sources, images, extractor, atomicGroups);
+                markNotes(document.getFootnotes(), "footnote", prefix, sources, images, extractor, atomicGroups);
+                markNotes(document.getEndnotes(), "endnote", prefix, sources, images, extractor, atomicGroups);
                 document.write(output);
             }
             if (sources.size() > maxBlocks) {
                 throw new DocumentReadException("Word 来源数量超过上限 " + maxBlocks + "，请拆分文档后重试");
             }
-            return new Marked(convert(marked), prefix, sources);
+            return new Marked(convert(marked), prefix, sources, atomicGroups.stream().map(Set::copyOf).toList());
         } finally {
             Files.deleteIfExists(marked);
         }
@@ -125,11 +133,12 @@ public class WordMarkdownReader {
     }
 
     private void mark(List<IBodyElement> elements, String parent, String prefix,
-            List<String> sections, List<RawBlock> sources, int[] images) {
+            List<String> sections, List<RawBlock> sources, int[] images, WordRichTextExtractor extractor,
+            List<Set<Integer>> atomicGroups) {
         for (int index = 0; index < elements.size(); index++) {
             String anchor = parent + "/" + index;
             if (elements.get(index) instanceof XWPFParagraph paragraph) {
-                String text = paragraphText(paragraph);
+                String text = clean(extractor.read(paragraph).semanticText());
                 int level = WordParagraphLayout.read(paragraph, text, headingLevel(paragraph.getStyle())).headingLevel();
                 if (level > 0 && !text.isBlank()) {
                     applyHeading(sections, level, text);
@@ -140,26 +149,60 @@ public class WordMarkdownReader {
                     sources.add(RawBlock.paragraph(sources.size(), text, sectionPath(sections), null, anchor));
                 }
             } else if (elements.get(index) instanceof XWPFTable table) {
-                markTable(table, anchor, prefix, sections, sources, images);
+                markTable(table, anchor, prefix, sections, sources, images, extractor, atomicGroups);
             }
         }
     }
 
     private void markTable(XWPFTable table, String anchor, String prefix, List<String> sections,
-            List<RawBlock> sources, int[] images) {
+            List<RawBlock> sources, int[] images, WordRichTextExtractor extractor,
+            List<Set<Integer>> atomicGroups) {
         var rows = table.getRows();
+        List<String> previous = List.of();
+        Map<Integer, Set<Integer>> verticalGroups = new HashMap<>();
+        Map<Integer, Integer> rowSources = new HashMap<>();
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             String rowAnchor = anchor + "/r" + rowIndex;
-            var cells = rows.get(rowIndex).getTableCells();
+            var cells = WordSourceBody.cells(rows.get(rowIndex));
             var contents = cells.stream().map(WordSourceBody::elements).toList();
-            var paragraphs = contents.stream().flatMap(List::stream).filter(XWPFParagraph.class::isInstance)
-                    .map(XWPFParagraph.class::cast).filter(paragraph -> !paragraphText(paragraph).isBlank()).toList();
-            var text = paragraphs.stream().map(WordMarkdownReader::paragraphText).toList();
-            var first = paragraphs.stream().findFirst();
-            if (first.isPresent()) {
-                addMarker(first.get(), prefix, sources.size());
-                sources.add(new RawBlock(sources.size(), RawBlock.TABLE, String.join(" ", text),
-                        List.of(), sectionPath(sections), null, rowAnchor));
+            List<String> cellTexts = new ArrayList<>();
+            List<RawBlock.CellParagraphAnchor> paragraphAnchors = new ArrayList<>();
+            XWPFParagraph first = null;
+            for (int cellIndex = 0; cellIndex < cells.size(); cellIndex++) {
+                List<String> paragraphs = new ArrayList<>();
+                var cellElements = contents.get(cellIndex);
+                for (int elementIndex = 0; elementIndex < cellElements.size(); elementIndex++) {
+                    if (cellElements.get(elementIndex) instanceof XWPFParagraph paragraph) {
+                        String value = clean(extractor.read(paragraph).semanticText());
+                        if (!value.isEmpty()) {
+                            paragraphs.add(value);
+                            paragraphAnchors.add(new RawBlock.CellParagraphAnchor(
+                                    rowAnchor + "/c" + cellIndex + "/" + elementIndex, value));
+                            if (first == null) { first = paragraph; }
+                        }
+                    }
+                }
+                String value = String.join(" / ", paragraphs);
+                var merge = cells.get(cellIndex).getCTTc().getTcPr() == null ? null : cells.get(cellIndex).getCTTc().getTcPr().getVMerge();
+                if (merge != null) {
+                    if (!merge.isSetVal()) {
+                        verticalGroups.computeIfAbsent(cellIndex, ignored -> new LinkedHashSet<>()).add(rowIndex);
+                    } else {
+                        verticalGroups.put(cellIndex, new LinkedHashSet<>(List.of(rowIndex)));
+                    }
+                }
+                if (merge != null && !merge.isSetVal() && cellIndex < previous.size()) { value = previous.get(cellIndex); }
+                cellTexts.add(value);
+            }
+            if (cellTexts.stream().anyMatch(value -> !value.isBlank())) {
+                if (first == null) { first = cells.get(0).getParagraphs().get(0); }
+                int sourceIndex = sources.size();
+                addMarker(first, prefix, sourceIndex);
+                sources.add(new RawBlock(sourceIndex, RawBlock.TABLE, String.join(" | ", cellTexts),
+                        List.of(cellTexts), sectionPath(sections), null, rowAnchor, "native", null,
+                        List.copyOf(paragraphAnchors)));
+                rowSources.put(rowIndex, sourceIndex);
+                previous = cellTexts;
             }
             for (int cellIndex = 0; cellIndex < cells.size(); cellIndex++) {
                 String cellAnchor = rowAnchor + "/c" + cellIndex;
@@ -168,27 +211,29 @@ public class WordMarkdownReader {
                     if (elements.get(index) instanceof XWPFParagraph paragraph) {
                         word.readPictures(paragraph, sources, sections, images, cellAnchor + "/" + index);
                     } else if (elements.get(index) instanceof XWPFTable nested) {
-                        markTable(nested, cellAnchor + "/" + index, prefix, sections, sources, images);
+                        markTable(nested, cellAnchor + "/" + index, prefix, sections, sources, images, extractor, atomicGroups);
                     }
                 }
             }
         }
+        for (var rowsInGroup : verticalGroups.values()) {
+            var sourceGroup = rowsInGroup.stream().map(rowSources::get).filter(java.util.Objects::nonNull)
+                    .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+            if (sourceGroup.size() > 1) { atomicGroups.add(Set.copyOf(sourceGroup)); }
+        }
     }
 
     private void markNotes(List<? extends XWPFAbstractFootnoteEndnote> notes, String kind, String prefix,
-            List<RawBlock> sources, int[] images) {
+            List<RawBlock> sources, int[] images, WordRichTextExtractor extractor,
+            List<Set<Integer>> atomicGroups) {
         int ordinal = 0;
         for (var note : notes) {
             var type = note.getCTFtnEdn().getType();
             if (type != null && !"normal".equals(type.toString())) {
                 continue;
             }
-            mark(WordSourceBody.elements(note), kind + "/" + ordinal++, prefix, new ArrayList<>(), sources, images);
+            mark(WordSourceBody.elements(note), kind + "/" + ordinal++, prefix, new ArrayList<>(), sources, images, extractor, atomicGroups);
         }
-    }
-
-    private static String paragraphText(XWPFParagraph paragraph) {
-        return clean(nativeParagraphText(paragraph));
     }
 
     private static void addMarker(XWPFParagraph paragraph, String prefix, int index) {
@@ -196,6 +241,11 @@ public class WordMarkdownReader {
     }
 
     static Content mapMarkdown(String markdown, String prefix, List<RawBlock> blocks) {
+        return mapMarkdown(markdown, prefix, blocks, List.of());
+    }
+
+    static Content mapMarkdown(String markdown, String prefix, List<RawBlock> blocks,
+            List<Set<Integer>> atomicSourceGroups) {
         var issues = new ArrayList<String>();
         var available = new HashSet<Integer>();
         var duplicate = new HashSet<Integer>();
@@ -223,7 +273,8 @@ public class WordMarkdownReader {
                 issues.add("Markdown 缺少唯一来源标记：" + block.anchor());
             }
         }
-        return new Content(input.toString(), List.copyOf(blocks), Set.copyOf(available), List.copyOf(issues));
+        return new Content(input.toString(), List.copyOf(blocks), Set.copyOf(available), List.copyOf(issues),
+                atomicSourceGroups.stream().map(Set::copyOf).toList());
     }
 
     private String convert(Path input) throws IOException, DocumentReadException, InterruptedException {

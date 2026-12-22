@@ -8,11 +8,14 @@ import org.apache.poi.xwpf.usermodel.XWPFAbstractFootnoteEndnote;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.xmlbeans.XmlObject;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTP;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSdtBlock;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSdtCell;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTbl;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTc;
 
 /** The editor displays block content controls as their constituent paragraphs and tables. */
 public final class WordSourceBody {
@@ -34,6 +37,28 @@ public final class WordSourceBody {
         return elements;
     }
 
+    public static List<XWPFTableCell> cells(XWPFTableRow row) {
+        var cells = new ArrayList<XWPFTableCell>();
+        try (var cursor = row.getCtRow().newCursor()) {
+            cursor.selectPath("./*");
+            while (cursor.toNextSelection()) {
+                if (cursor.getObject() instanceof CTTc cell) {
+                    cells.add(new XWPFTableCell(cell, row, row.getTable().getBody()));
+                } else if (cursor.getObject() instanceof CTSdtCell control && control.getSdtContent() != null) {
+                    try (var content = control.getSdtContent().newCursor()) {
+                        content.selectPath("./*");
+                        while (content.toNextSelection()) {
+                            if (content.getObject() instanceof CTTc cell) {
+                                cells.add(new XWPFTableCell(cell, row, row.getTable().getBody()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return cells;
+    }
+
     private static void readElements(IBody body, XmlObject xml, List<IBodyElement> elements) {
         try (var cursor = xml.newCursor()) {
             cursor.selectPath("./*");
@@ -44,6 +69,8 @@ public final class WordSourceBody {
                 } else if (node instanceof CTTbl table) {
                     elements.add(new XWPFTable(table, body, false));
                 } else if (node instanceof CTSdtBlock control && control.getSdtContent() != null) {
+                    readElements(body, control.getSdtContent(), elements);
+                } else if (node instanceof CTSdtCell control && control.getSdtContent() != null) {
                     readElements(body, control.getSdtContent(), elements);
                 }
             }

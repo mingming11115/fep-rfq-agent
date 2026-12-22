@@ -91,7 +91,7 @@ public class SelectionExtractionService {
         for (Candidate candidate : request.candidates()) {
             if (candidate == null || candidate.id() == null || !candidate.id().matches("REQ-[a-f0-9]{1,32}")
                     || !ids.add(candidate.id()) || candidate.originalText() == null || candidate.originalText().isBlank()
-                    || request.selection().text().lines().noneMatch(line -> line.contains(candidate.originalText()))
+                    || !matchesSelectionText(request.selection().text(), candidate.originalText())
                     || candidate.requirementText() == null || candidate.requirementText().isBlank()) {
                 throw new BusinessException(400, "候选条款无效，请重新抽取");
             }
@@ -181,6 +181,15 @@ public class SelectionExtractionService {
             return "selection:word:" + selection.wordRange();
         }
         throw new BusinessException(400, "无法定位选中的原文，请重新选择");
+    }
+
+    private static boolean matchesSelectionText(String selectionText, String candidateText) {
+        if (selectionText.lines().anyMatch(line -> line.contains(candidateText))) {
+            return true;
+        }
+        String normalizedSelection = selectionText.replaceAll("\\s+", " ").trim();
+        String normalizedCandidate = candidateText.replaceAll("\\s+", " ").trim();
+        return !normalizedCandidate.isEmpty() && normalizedSelection.contains(normalizedCandidate);
     }
 
     private static String limited(String value, int max) {

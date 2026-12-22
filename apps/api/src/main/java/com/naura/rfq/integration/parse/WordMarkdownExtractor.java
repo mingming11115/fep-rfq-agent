@@ -165,7 +165,7 @@ public class WordMarkdownExtractor {
 
     private ExtractionResult extractBatches(WordMarkdownReader.Content content, ParseIntegrationProperties.Llm config,
             String runId, int maxChars, int batchChars, String extractor, String documentName) throws Exception {
-        var batches = new WordMarkdownBatches(content.markdown());
+        var batches = new WordMarkdownBatches(content);
         if (batches.size() < 2) {
             throw new DocumentReadException("Word 内容块超出模型长度上限，请拆分文档后重试");
         }
@@ -350,7 +350,8 @@ public class WordMarkdownExtractor {
                     continue;
                 }
                 covered.addAll(sourceIndices);
-                var refs = ordered.stream().map(block -> new SourceRef(block.anchor(), block.text())).toList();
+                String extractedQuote = candidate.path("requirementText").asText("");
+                var refs = ordered.stream().map(block -> new SourceRef(block.anchorForQuote(extractedQuote), block.text())).toList();
                 String original = sources.stream().map(RawBlock::text).collect(Collectors.joining("\n"));
                 String metrics = rules.sourcedMetrics(original, candidate.path("specification").asText("").strip());
                 String reason = invalid ? "模型引用缺失或无法定位，请核对原文" : "模型抽取，需核对原文及适用条件";
