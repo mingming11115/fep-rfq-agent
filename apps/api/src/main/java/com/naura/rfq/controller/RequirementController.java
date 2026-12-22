@@ -2,6 +2,8 @@ package com.naura.rfq.controller;
 
 import com.naura.rfq.common.api.ApiResponse;
 import com.naura.rfq.common.api.PageView;
+import com.naura.rfq.model.dto.BatchExcludeRequirementsRequest;
+import com.naura.rfq.model.dto.MergeRequirementsRequest;
 import com.naura.rfq.model.dto.PatchRequirementRequest;
 import com.naura.rfq.model.vo.RequirementView;
 import com.naura.rfq.security.CurrentUserHolder;
@@ -104,6 +106,26 @@ public class RequirementController {
             return ApiResponse.success(null);
         } catch (Exception exception) {
             log.error("Request failed in delete", exception);
+            throw exception;
+        }
+    }
+
+    @PostMapping("/requirements/merge")
+    public ApiResponse<RequirementView> merge(@RequestBody MergeRequirementsRequest request) {
+        try {
+            return ApiResponse.success(service.merge(CurrentUserHolder.require(), request));
+        } catch (Exception exception) {
+            log.error("Request failed in merge", exception);
+            throw exception;
+        }
+    }
+
+    @PostMapping("/requirements/batch-exclude")
+    public ApiResponse<java.util.List<String>> batchExclude(@RequestBody BatchExcludeRequirementsRequest request) {
+        try {
+            return ApiResponse.success(service.batchExclude(CurrentUserHolder.require(), request));
+        } catch (Exception exception) {
+            log.error("Request failed in batchExclude", exception);
             throw exception;
         }
     }

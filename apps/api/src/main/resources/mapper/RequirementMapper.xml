@@ -87,6 +87,20 @@
           and version = #{version}
     </update>
 
+    <update id="updateMergedWithVersion">
+        update requirement
+        set customer_clause_no = #{customerClauseNo},
+            title              = #{title},
+            original_text      = #{originalText},
+            requirement_text   = #{requirementText},
+            source_refs_json   = #{sourceRefsJson},
+            review_reasons     = #{reviewReasons},
+            extraction_status  = #{extractionStatus},
+            version            = version + 1
+        where id = #{id}
+          and version = #{version}
+    </update>
+
     <update id="assignConfirmation">
         update requirement set confirmation_assignee_id=#{confirmationAssigneeId},
             confirmation_assigned_by=#{confirmationAssignedBy}, confirmation_assigned_at=#{confirmationAssignedAt},
