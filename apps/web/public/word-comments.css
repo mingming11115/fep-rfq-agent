@@ -1,5 +1,5 @@
 .word-classic-document{container-type:inline-size;container-name:word-classic}
-.word-classic-document{color-scheme:light;--wc-paper:#fff;--wc-ink:#111;--wc-muted:#707070;--wc-line:#c9c9c9;--wc-purple:#6633a4;--wc-red:#df3540;--wc-blue:#008cf0;--wc-format:#51a6ff;--wc-selection:#c9e2fb;--wc-toolbar:#f7f7f7;font:13px/1.5 "Segoe UI","PingFang SC",sans-serif;color:var(--wc-ink);background:var(--wc-paper);overflow-wrap:anywhere}
+.word-classic-document{color-scheme:light;--wc-paper:#fff;--wc-ink:#111;--wc-muted:#707070;--wc-line:#c9c9c9;--wc-purple:#6633a4;--wc-red:#df3540;--wc-blue:#008cf0;--wc-format:#51a6ff;--wc-selection:#e2f0fb;--wc-toolbar:#f7f7f7;font:13px/1.5 "Segoe UI","PingFang SC",sans-serif;color:var(--wc-ink);background:var(--wc-paper);overflow-wrap:anywhere}
 .word-classic-document *{box-sizing:border-box}
 .word-classic-document [hidden]{display:none!important}
 .word-classic-document p,.word-classic-document h1,.word-classic-document h2,.word-classic-document h3{margin:0}

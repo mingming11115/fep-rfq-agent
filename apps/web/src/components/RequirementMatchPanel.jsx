@@ -31,25 +31,65 @@ const reasons = {
 const reasonLabel = reason => reasons[reason] || (reason ? '比对暂未完成，请核对服务状态' : '');
 const conditionLabels = {same:'适用条件一致', different:'适用条件不同', unverified:'适用条件待核对', not_specified:'来源未限定条件'};
 const checkLabels = {supports:'满足', refutes:'不满足', no_candidate:'未找到能力条目', evidence_unavailable:'证据不可用', review:'待核对'};
+const diffTags = {
+  NUMERIC_DIFF:{label:'数值差异',color:'red'},
+  NEGATION_DIFF:{label:'否定差异',color:'red'},
+  CONDITION_DIFF:{label:'条件差异',color:'orange'},
+  CUSTOMER_DIFF:{label:'客户差异',color:'blue'},
+};
+function CandidateDifferences({candidate}) {
+  const flags = Array.isArray(candidate.diffFlags) ? candidate.diffFlags : [];
+  const score = candidate.scoreDetail;
+  const scoreText = score ? ['semantic','lexical','final'].filter(key => score[key] != null)
+    .map(key => `${{semantic:'语义',lexical:'文本',final:'综合'}[key]} ${(Number(score[key]) * 100).toFixed(1)}%`).join(' · ') : '';
+  if (!flags.length && !scoreText) { return null; }
+  return <span className="match-candidate-differences">
+    {flags.map((item,index) => {
+      const code = typeof item === 'string' ? item : item?.code || item?.flag || item?.type;
+      const config = diffTags[code] || {label:typeof item === 'string' ? code : item?.label || code,color:'default'};
+      return <Tag key={`${code}:${index}`} color={config.color}>{config.label}</Tag>;
+    })}
+    {scoreText && <Tag title={scoreText}>评分明细</Tag>}
+  </span>;
+}
+function CandidateList({candidates = [], ...props}) {
+  const [expanded,setExpanded] = useState(false);
+  const visible = expanded ? candidates.slice(0,5) : candidates.slice(0,1);
+  const remaining = Math.min(candidates.length - 1,4);
+  return <>
+    {visible.map(candidate => <Candidate key={`${candidate.id}:${candidate.version}`} candidate={candidate} {...props}/>)}
+    {candidates.length > 1 && <Button size="small" type="link" className="match-candidate-expand"
+      aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {expanded ? '收起相似参考' : `展开其余 ${remaining} 条相似参考（最多 5 条）`}
+    </Button>}
+  </>;
+}
 function deviationLibraries(run) {
   return matchStages(run).map(stage => ({
     key: stage.library, name: MATCH_LIBRARIES[stage.library], status: stage.status,
   }));
 }
 
-function Candidate({candidate, sourceDocument, compact, onOpenSource}) {
-  const source = [sourceDocument?.name || candidate.source, sourceDocument?.version, candidate.clauseNo].filter(Boolean).join(' · ');
+function Candidate({candidate, sourceDocument, compact, onOpenSource, onCopyText, onAdoptCandidate}) {
+  const document = typeof sourceDocument === 'function' ? sourceDocument(candidate) : sourceDocument;
+  const source = [document?.name || candidate.source, document?.version, candidate.clauseNo].filter(Boolean).join(' · ');
+  const copyable = candidate.answer || (candidate.value ? `${candidate.value}${candidate.conditions ? `（${candidate.conditions}）` : ''}` : '');
   return <details><summary>{candidate.title || candidate.id} · v{candidate.version}
     {candidate.businessSimilarity != null && ` · 相似度 ${(candidate.businessSimilarity * 100).toFixed(1)}%`}
+    <CandidateDifferences candidate={candidate}/>
   </summary>
+    {(copyable || onAdoptCandidate) && <div className="match-candidate-actions">
+      {copyable && onCopyText && <Button size="small" onClick={() => onCopyText(copyable)}>复制内容到 Word</Button>}
+      {onAdoptCandidate && <Button size="small" type="link" onClick={() => onAdoptCandidate(candidate)}>采纳为本条参考</Button>}
+    </div>}
     {compact ? <>
       {candidate.requirement && <p>具体原文　{candidate.requirement}</p>}
       {candidate.answer && <p>参考答复　{candidate.answer}</p>}
-      {source && <p>来源　{onOpenSource && sourceDocument
-        ? <Button type="link" size="small" className="history-source-link" onClick={() => onOpenSource(sourceDocument)}>{source} ↗</Button>
+      {source && <p>来源　{onOpenSource && document
+        ? <Button type="link" size="small" className="history-source-link" onClick={() => onOpenSource(document,candidate)}>{source} ↗</Button>
         : source}</p>}
     </> : <>
-      {candidate.requirement && <p>原要求　{candidate.requirement}</p>}
+      {(candidate.originalText || candidate.requirement) && <p>原要求　{candidate.originalText || candidate.requirement}</p>}
       {(candidate.customer || candidate.model) && <p>客户/机型　{[candidate.customer, candidate.model].filter(Boolean).join(' · ')}</p>}
       {candidate.answer && <p>参考答复　{candidate.answer}</p>}
       {candidate.conditions && <p>适用条件　{candidate.conditions}</p>}
@@ -70,15 +110,14 @@ export default function RequirementMatchPanel({preview, onOpenSource, ...props})
       <Space wrap><strong>知识库比对</strong><Tag color="blue">模拟召回</Tag><MatchStatus status={preview.status}/></Space>
       <ol>{matchStages(preview).map(stage => <li key={stage.library}>
         <Space><b>{MATCH_LIBRARIES[stage.library]}</b><MatchStatus status={stage.status}/></Space>
-        {(stage.library === 'history_rfq' ? stage.candidates?.slice(0, 1) : stage.candidates)?.map(candidate => <Candidate key={candidate.id} candidate={candidate}
-          compact={stage.library === 'history_rfq'}/>)}
+        <CandidateList candidates={stage.candidates} compact={stage.library === 'history_rfq'}/>
       </li>)}</ol>
     </section>;
   }
   return <LiveRequirementMatchPanel {...props} onOpenSource={onOpenSource}/>;
 }
 
-function LiveRequirementMatchPanel({row, resources, canAdopt, draftMatchChoice, review, onResult, onDetach, onDeviation, onRematch, matching, onOpenSource}) {
+function LiveRequirementMatchPanel({row, resources, canAdopt, draftMatchChoice, review, onResult, onDetach, onDeviation, onRematch, matching, onOpenSource, onCopyText, onAdoptCandidate}) {
   const [run, setRun] = useState(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -100,7 +139,8 @@ function LiveRequirementMatchPanel({row, resources, canAdopt, draftMatchChoice, 
         failures = 0;
         setRun(result);
         setError('');
-        timer = setTimeout(load, matchNeedsPolling(result) ? 2000 : 15000);
+        // 仅在比对进行中轮询；进入终态即停止，后续由切文档/重新比对/操作刷新的重新挂载再查一次。
+        if (matchNeedsPolling(result)) { timer = setTimeout(load, 2000); }
       } catch (error) {
         console.error('查询条款比对结果失败', error);
         if (generation.current !== current) { return; }
@@ -157,12 +197,18 @@ function LiveRequirementMatchPanel({row, resources, canAdopt, draftMatchChoice, 
       <Space><b>{MATCH_LIBRARIES[stage.library]}</b><MatchStatus status={stage.status}/></Space>
       {stage.status === 'disabled' && <p>本项目已关闭该知识库，未参与本轮比对</p>}
       {stage.reason && <p>{reasonLabel(stage.reason)}</p>}
-      {(stage.library === 'history_rfq' ? stage.candidates?.slice(0, 1) : stage.candidates)?.map(candidate => <Candidate key={`${candidate.id}:${candidate.version}`} candidate={candidate}
-        sourceDocument={stage.library === 'history_rfq' ? resources?.historyDocuments?.find(file => file.id === candidate.documentId) : undefined}
-        compact={stage.library === 'history_rfq'} onOpenSource={stage.library === 'history_rfq' ? onOpenSource : undefined}/>)}
+      <CandidateList candidates={stage.candidates}
+        sourceDocument={stage.library === 'history_rfq'
+          ? candidate => resources?.historyDocuments?.find(file => file.id === candidate.documentId)
+            || (candidate.documentId ? {id:candidate.documentId,name:candidate.source} : undefined) : undefined}
+        compact={stage.library === 'history_rfq'} onOpenSource={stage.library === 'history_rfq' ? onOpenSource : undefined}
+        onCopyText={onCopyText}
+        onAdoptCandidate={canAdopt && onAdoptCandidate ? item => onAdoptCandidate(run, item) : undefined}/>
       {stage.checks?.map((check, index) => <div key={index}>
         <p>{check.deviceId} · {check.requirement?.metricCode} · {checkLabels[check.assessment] || '待核对'}</p>
-        {check.candidates?.map(candidate => <Candidate key={`${candidate.id}:${candidate.version}`} candidate={candidate}/>)}
+        {check.candidates?.map(candidate => <Candidate key={`${candidate.id}:${candidate.version}`} candidate={candidate}
+          onCopyText={onCopyText}
+          onAdoptCandidate={canAdopt && onAdoptCandidate ? item => onAdoptCandidate(run, item) : undefined}/>)}
       </div>)}
     </li>)}</ol>}
     {run?.historyDocumentIds?.length > 0 && run.result?.stages?.history_rfq?.status === 'miss' &&

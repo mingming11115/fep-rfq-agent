@@ -50,3 +50,15 @@
 .rfq-project-info-drawer .management-page{min-width:0}
 
 .detail-business .annotation-panel .detail-section-intro>div{min-width:0;overflow-wrap:anywhere}
+.source-outline-section{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:14px 4px 6px;padding:4px 4px;border-radius:5px}
+.source-outline-section:hover{background:#f5f8ff}
+.source-outline-section h3{margin:0;font-size:12px;font-weight:600;color:#59677d;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.source-outline-section h3 span{font-weight:400;color:#8c98ab}
+.source-outline-section-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;opacity:0;transition:opacity 120ms ease}
+.source-outline-section:hover .source-outline-section-actions,.source-outline-section:focus-within .source-outline-section-actions{opacity:1}
+.source-outline-group-btn{border:1px solid #d4e0f4;background:#fff;color:#1677ff;border-radius:4px;padding:1px 6px;font-size:11px;line-height:1.5;cursor:pointer;white-space:nowrap}
+.source-outline-group-btn:hover:not(:disabled){background:#edf4ff;border-color:#91b8f8}
+.source-outline-group-btn:disabled{opacity:.45;cursor:not-allowed}
+.detail-outline-batch-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.rfq-project-title-group{display:inline-flex;align-items:center;gap:10px;min-width:0;max-width:100%}
+.rfq-project-progress-pill{flex:none;margin:0;font-size:12px;font-variant-numeric:tabular-nums}
