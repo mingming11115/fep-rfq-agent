@@ -107,7 +107,7 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     assert.equal(window.__rfqOfficeUnsaved.dirty,false);
     assert.equal(new URL(frame.src).searchParams.get('tools'),'host');
     assert.equal(container.querySelector('[aria-label="编辑工具"]'),null,'RFQ review has no editor tools entry');
-    const locateButton=header.querySelector('[aria-label="定位当前条款"]');assert.ok(locateButton,'locating is available in the top toolbar');
+    assert.equal(header.querySelector('[aria-label="定位当前条款"]'),null,'the top toolbar no longer has a locate-current-clause button');
     await act(async()=>{setLocation('matched','R');await settle();});
     assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched');
     assert.equal(container.querySelector('.office-clause-status button'),null,'successful feedback has no duplicate locate button');
@@ -115,10 +115,6 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     await act(async()=>{emit('reviewState',{payload:JSON.stringify({...snapshot(),clip:{x:2,y:3,w:100,h:100}})});await settle();});
     await advance(999);assert.ok(container.querySelector('.office-clause-status'),'success remains visible before 2 seconds');
     await advance(1);assert.equal(Boolean(container.querySelector('.office-clause-status')),false,'unrelated state updates do not extend success');
-    await act(async()=>{locateButton.click();await settle();});
-    assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched','repeated successful locate shows feedback again');
-    await advance(1999);assert.ok(container.querySelector('.office-clause-status'));
-    await advance(1);assert.equal(Boolean(container.querySelector('.office-clause-status')),false);
     await act(async()=>{container.querySelector('[data-response-note="R"] .wc-note-body').click();await settle();});
     assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched','clicking the already-selected advice explicitly locates and restores feedback');
     await advance(2000);assert.equal(Boolean(container.querySelector('.office-clause-status')),false);
@@ -133,8 +129,8 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     holdLocate();
     await act(async()=>{noticeAction('重新定位').click();await settle();});assert.equal(locateCount(),beforeRetry+1);
     assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'unsupported','warning stays visible while retry is pending');
-    assert.equal(noticeAction('重新定位').disabled,true);assert.equal(locateButton.disabled,true);
-    await act(async()=>{releaseLocate();await settle();});assert.equal(locateButton.disabled,false);
+    assert.equal(noticeAction('重新定位').disabled,true);
+    await act(async()=>{releaseLocate();await settle();});assert.equal(noticeAction('重新定位').disabled,false);
     assert.equal(container.querySelector('iframe'),frame);assert.equal(saves.length,0);assert.equal(window.__rfqOfficeUnsaved.dirty,false);
     await act(async()=>{setLocation('matched','OTHER');await settle();});
     assert.equal(Boolean(container.querySelector('.office-clause-status')),false,'another clause cannot provide the current success');
@@ -156,7 +152,7 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     assert.ok(!container.querySelector('.office-loading'));
     await advance(1000);assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched','the previous clause timer cannot clear the next clause feedback');
     await advance(1000);assert.equal(Boolean(container.querySelector('.office-clause-status')),false);
-    holdLocate();await act(async()=>{locateButton.click();await settle();});
+    holdLocate();await act(async()=>{container.querySelector('[data-response-note="R2"] .wc-note-body').click();await settle();});
     await renderRow('R');
     assert.equal(Boolean(container.querySelector('.office-clause-status')),false,'the next clause waits for its own native confirmation');
     await act(async()=>{setLocation('matched','R');await settle();});await advance(1000);

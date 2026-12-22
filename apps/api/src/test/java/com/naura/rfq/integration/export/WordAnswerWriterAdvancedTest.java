@@ -119,6 +119,281 @@ class WordAnswerWriterAdvancedTest {
         }
     }
 
+    @Test
+    void bodyAnswerLineInSeparateParagraphAfterEnterIsRewrittenInPlace() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            document.createParagraph().createRun().setText("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "Comply", "Comply", "", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void manuallyTypedConclusionInNextParagraphIsRewrittenInPlace() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            document.createParagraph().createRun().setText("comply");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "Comply", "Comply", "", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void manuallyTypedConclusionOnSoftBreakLineIsRewrittenInPlace() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            paragraph.createRun().setText("comply");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "Comply", "Comply", "", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs().get(0).getText())
+                    .isEqualTo("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void changedConclusionRewritesOldBodyAnswerLine() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            paragraph.createRun().setText("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
+    void splitAnswerRunsAreReplacedInsteadOfAppended() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            // WordCraft 重存会把一行应答拆成多个 run。
+            paragraph.createRun().setText("[应答：");
+            paragraph.createRun().setText("Comply");
+            paragraph.createRun().setText("]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
+    void breakAndAnswerTextMergedInOneRunIsReplacedInsteadOfAppended() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            // WordCraft 重存会把软换行和应答文本合并进同一个 run：<w:r><w:br/><w:t>[应答：Comply]</w:t></w:r>。
+            var merged = paragraph.createRun();
+            merged.addBreak();
+            merged.setText("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
+    void clauseTextAndAnswerMergedInOneRunKeepsClauseText() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            // 用户场景：原文、软换行、应答全在同一个 run 里
+            // <w:r><w:t>原文</w:t><w:br/><w:t>[应答：Comply]</w:t></w:r>
+            var merged = paragraph.createRun();
+            merged.setText("防护门打开时停止危险运动，复位后方可恢复。");
+            merged.addBreak();
+            merged.getCTR().addNewT().setStringValue("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "不满足", "不满足", "需加装防护罩", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：不满足：需加装防护罩]");
+        }
+    }
+
+    @Test
+    void bodyClauseWithoutExistingAnswerStillGetsAnswerLineAppended() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "Comply", "Comply", "", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs().get(0).getText())
+                    .isEqualTo("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void removingOneClausesAnswerParagraphDoesNotShiftOtherClauseTargets() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("条款一：防护门打开时停止危险运动。");
+            document.createParagraph().createRun().setText("[应答：Comply]");
+            document.createParagraph().createRun().setText("条款二：设备须具备急停按钮。");
+            original = bytes(document);
+        }
+        var notes = List.of(
+                new Note("body/0", "防护门打开时停止危险运动", "Comply", "Comply", "", false),
+                new Note("body/2", "设备须具备急停按钮", "不满足", "不满足", "未配置", false));
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original, notes);
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("条款一：防护门打开时停止危险运动。\n[应答：Comply]",
+                            "条款二：设备须具备急停按钮。\n[应答：不满足：未配置]");
+        }
+    }
+
+    @Test
+    void repeatedSyncOfBodyParagraphIsIdempotent() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            original = bytes(document);
+        }
+        var notes = List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "Comply", "Comply", "", false));
+        var once = AnnotatedOriginal.wordWithAnswersBestEffort(original, notes).bytes();
+        var twice = AnnotatedOriginal.wordWithAnswersBestEffort(once, notes).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(twice))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void emptyConclusionClearsExistingBodyAnswerWithoutAppending() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            paragraph.createRun().setText("[应答：Comply]");
+            original = bytes(document);
+        }
+        var result = AnnotatedOriginal.wordWithAnswersBestEffort(original,
+                List.of(new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "", "", "", false)));
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(result.bytes()))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。");
+        }
+    }
+
+    @Test
+    void repeatedConclusionSwitchesKeepSingleAnswerLine() throws Exception {
+        byte[] current;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            current = bytes(document);
+        }
+        current = AnnotatedOriginal.wordWithAnswersBestEffort(current,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "不满足", "不满足", "未配置", false))).bytes();
+        current = AnnotatedOriginal.wordWithAnswersBestEffort(current,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "有条件 Comply", "有条件 Comply", "待确认", false))).bytes();
+        current = AnnotatedOriginal.wordWithAnswersBestEffort(current,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "Comply", "Comply", "", false))).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(current))) {
+            assertThat(document.getParagraphs()).extracting(paragraph -> paragraph.getText())
+                    .containsExactly("防护门打开时停止危险运动，复位后方可恢复。\n[应答：Comply]");
+        }
+    }
+
+    @Test
+    void readAnswersReadsBackBodyAnswerAndRemarkWithoutStoredResponse() throws Exception {
+        byte[] filled;
+        try (var document = document()) {
+            document.createParagraph().createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            filled = bytes(document);
+        }
+        filled = AnnotatedOriginal.wordWithAnswersBestEffort(filled,
+                List.of(new Note("body/0", "防护门打开时停止危险运动", "有条件 Comply", "有条件 Comply", "需现场确认", false))).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(filled))) {
+            var answers = WordAnswerWriter.readAnswers(document, Map.of("R1",
+                    new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "", false)));
+            assertThat(answers).containsKey("R1");
+            assertThat(answers.get("R1").conclusion()).isEqualTo("有条件 Comply");
+            assertThat(answers.get("R1").remark()).isEqualTo("需现场确认");
+        }
+    }
+
+    @Test
+    void readAnswersIgnoresBareConclusionWordsInOriginalText() throws Exception {
+        byte[] original;
+        try (var document = document()) {
+            var paragraph = document.createParagraph();
+            paragraph.createRun().setText("防护门打开时停止危险运动，复位后方可恢复。");
+            paragraph.createRun().addBreak();
+            paragraph.createRun().setText("Comply");
+            original = bytes(document);
+        }
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(original))) {
+            var answers = WordAnswerWriter.readAnswers(document, Map.of("R1",
+                    new Note("body/0", "防护门打开时停止危险运动，复位后方可恢复。", "", false)));
+            assertThat(answers).doesNotContainKey("R1");
+        }
+    }
+
+    @Test
+    void readAnswersReadsBackTableCellConclusion() throws Exception {
+        byte[] filled;
+        try (var document = document()) {
+            XWPFTable table = table(document, 2, 2);
+            header(table.getRow(0));
+            text(table.getRow(0).getCell(0), "项目");
+            text(table.getRow(0).getCell(1), "Compliance");
+            text(table.getRow(1).getCell(0), "刻蚀均匀性");
+            text(table.getRow(1).getCell(1), "");
+            filled = bytes(document);
+        }
+        filled = AnnotatedOriginal.wordWithAnswersBestEffort(filled,
+                List.of(new Note("body/0/r1/c0", "刻蚀均匀性", "Comply", "Comply", "", false))).bytes();
+        try (var document = new XWPFDocument(new java.io.ByteArrayInputStream(filled))) {
+            var answers = WordAnswerWriter.readAnswers(document, Map.of("R2",
+                    new Note("body/0/r1/c0", "刻蚀均匀性", "", false)));
+            assertThat(answers).containsKey("R2");
+            assertThat(answers.get("R2").conclusion()).isEqualTo("Comply");
+        }
+    }
+
     private static XWPFTableCell cell(XWPFTable table, int row, int column) {
         return WordSourceBody.cells(table.getRow(row)).get(column);
     }

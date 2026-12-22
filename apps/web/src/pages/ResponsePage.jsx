@@ -93,7 +93,7 @@ function Notice({ children, warning = false, loading = false }) {
 function Field({ label, required, children, wide }) { return <label className={`field ${wide ? 'response-wide' : ''}`}><span>{required && <i className="response-required">*</i>}{label}</span>{children}</label>; }
 function Description({ rows }) { return <dl className="response-description">{rows.map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd>{value || '—'}</dd></React.Fragment>)}</dl>; }
 
-export function ResponsePage({ detailPanels = {}, project, requirements = [], reviews = [], onUpdateRequirement, onDeleteExtractedRequirement, onMergeRequirements, onBatchExcludeRequirements, onAddSelection, onConfirm, onDeviation, onCreateReview, onUpdateReview, onConfirmReviewed, toast, navigate, actorRole, focusedRequirementId, route, appState,onAppUpdate,onPersonnelAction,onAssignConfirmation,actorId,canBusinessAction,onAdoptReview,onSubmitRequirement,onAnalysisRun,sourceReparse, logEvent = () => {} }) {
+export function ResponsePage({ detailPanels = {}, project, requirements = [], reviews = [], onUpdateRequirement, onDeleteExtractedRequirement, onBatchExcludeRequirements, onAddSelection, onConfirm, onDeviation, onCreateReview, onUpdateReview, onConfirmReviewed, toast, navigate, actorRole, focusedRequirementId, route, appState,onAppUpdate,onPersonnelAction,onAssignConfirmation,actorId,canBusinessAction,onAdoptReview,onSubmitRequirement,onAnalysisRun,sourceReparse, logEvent = () => {} }) {
   const screens = Grid.useBreakpoint();
   const narrowWorkbench = !screens.md;
   const mentionPeople = useMemo(() => Object.values(appState.accountsById || {}).filter(person => person.enabled !== false && canAccessProject(appState, person.id, project.id)), [appState, project.id]);
@@ -170,6 +170,8 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   const [cardBusy, setCardBusy] = useState(false);
   const cardRef = useRef(null), cardBusyRef = useRef(false), aliveRef = useRef(true), cardAnimation = useRef(null);
   const cardTitleRef = useRef(null), editorHandleRef = useRef(null);
+  // 最近一次回填到左侧 Word 的结论/备注，按条款 ID 缓存。点左侧原文回显时用它补齐未保存进 requirements 的应答。
+  const wordAnswersRef = useRef(new Map());
   useContentTransition(detailSideRef, detailTab, { kind:'tab',position:['response','activity'].indexOf(detailTab) });
   useContentTransition(cardTitleRef, active?.id, { kind: 'clause-title', enabled: !cardBusy });
   useEffect(() => { cardRef.current?.querySelector('.response-editor-body')?.scrollTo({ top: 0 }); }, [active?.id]);
@@ -274,22 +276,62 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     const ids = new Set(directoryRows.filter(canBatchConfirmRow).map(row => row.id));
     setSelected(previous => checked ? [...new Set([...previous, ...ids])] : previous.filter(id => !ids.has(id)));
   }
-  function hydrate(row) { if (!row) { return; } prefilledRun.current = null; setActiveId(row.id); setForm(toForm(row)); baseline.current = { id: row.id, version: row.version, status: row.status }; clearDirty(); setRightTab(row.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(row.matchLevel) ? 'capability' : 'standard'); setCandidateIndex(0); setShowMore(false); setError(''); setQueueDone(false); setReviewForm(null); reviewFormRef.current = null; setInlineReviewId(null); setInlineReviewAction(null); }
+  function formWithWordAnswer(row) {
+    const base = toForm(row);
+    // 右侧已保存的结论优先；否则用最近一次回填到 Word 的结论回显，避免结论框空白。
+    const synced = wordAnswersRef.current.get(row.id);
+    if (!base.conclusion && synced && RESPONSE_CONCLUSIONS.includes(synced.conclusion)) {
+      return { ...base, conclusion: synced.conclusion, draft: base.draft || synced.remark || '' };
+    }
+    return base;
+  }
+  function hydrate(row) { if (!row) { return; } prefilledRun.current = null; setActiveId(row.id); setForm(formWithWordAnswer(row)); baseline.current = { id: row.id, version: row.version, status: row.status }; clearDirty(); setRightTab(row.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(row.matchLevel) ? 'capability' : 'standard'); setCandidateIndex(0); setShowMore(false); setError(''); setQueueDone(false); setReviewForm(null); reviewFormRef.current = null; setInlineReviewId(null); setInlineReviewAction(null); }
   function edit(field, value) { if (!canEdit || cardBusyRef.current) { return; } setForm((old) => ({ ...old, [field]: value })); dirtyRef.current = true; setDirty(true); }
   function syncAnswersToWord(overrideId, overridePatch) {
     const handle = editorHandleRef.current;
     if (!handle?.syncAnswers || !activeFile) { return; }
-    const answers = paneRows.map(row => {
+    // 单选切换只同步当前操作的那一条。若把其它条款也带上，它们的空结论会触发后端
+    // 把这些条款在 Word 里的旧应答一并清掉——用户要的是只改当前选中的部分。
+    const rows = overrideId ? paneRows.filter(row => row.id === overrideId) : paneRows;
+    const answers = rows.map(row => {
       const patched = row.id === overrideId ? { ...row, ...overridePatch } : row;
       const conclusion = patched.conclusion || '';
-      if (!conclusion || conclusion === '待确认') { return null; }
       const primaryRef = Array.isArray(row.sourceRefs) && row.sourceRefs.length ? row.sourceRefs[0] : null;
       const anchor = primaryRef?.anchor || row.sourceAnchor || '';
+      // 单选语义：结论被清空/改待确认时也要发给后端，才能清掉正文里上一次写入的应答行。
+      // 只跳过既没有定位锚点、也没有任何结论可写/可清的行。
+      if (!anchor && !conclusion) { return null; }
       const quote = primaryRef?.quote || row.originalText || row.original || row.description || '';
       const remark = singleLineReply(patched.draft ?? patched.answer ?? '');
-      return { anchor, quote, conclusion, remark, indexedWordSource: Boolean(primaryRef?.anchor) };
+      return { anchor, quote, conclusion, remark, indexedWordSource: Boolean(primaryRef?.anchor), id: row.id };
     }).filter(Boolean);
-    if (answers.length) { void handle.syncAnswers(answers); }
+    if (answers.length) {
+      // 只有真正写进批阅稿后才更新回显缓存。写失败/被合并到下一次同步时不要提前记住，
+      // 否则右侧会预填一个左侧文档里并不存在的结论，再点同值单选不会触发任何写入。
+      const payload = answers.map(({ id, ...item }) => item);
+      void Promise.resolve(handle.syncAnswers(payload)).then(meta => {
+        if (!meta) { return; }
+        for (const item of answers) {
+          if (item.anchor) { wordAnswersRef.current.set(item.id, { conclusion: item.conclusion, remark: item.remark }); }
+        }
+      });
+    }
+  }
+  // 读取左侧 Word 批阅稿里已写入的应答，补齐未落库/历史数据在右侧的回显。
+  function applyReadWordAnswers(answers) {
+    if (!Array.isArray(answers) || !answers.length) { return; }
+    let filledActive = false;
+    for (const item of answers) {
+      if (!item?.id || !RESPONSE_CONCLUSIONS.includes(item.conclusion)) { continue; }
+      const row = requirementsRef.current.find(r => r.id === item.id);
+      if (!row || toForm(row).conclusion) { continue; }
+      wordAnswersRef.current.set(item.id, { conclusion: item.conclusion, remark: item.remark || '' });
+      if (item.id === activeId) { filledActive = true; }
+    }
+    if (filledActive && !dirtyRef.current && baseline.current.id === activeId) {
+      const synced = wordAnswersRef.current.get(activeId);
+      if (synced) { setForm(old => old.conclusion ? old : { ...old, conclusion: synced.conclusion, draft: old.draft || synced.remark || '' }); }
+    }
   }
   function requestTransition(next) { if (cardBusyRef.current) { return false; } return guardCardNavigation({ dirty: false, onBlock: action => action(), previous: issueGuardRef.current }, next); }
   function guardedDetail(next, sourceRow) {
@@ -468,7 +510,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     return true;
   }
   useEffect(() => { localStorage.setItem(`rfq.response.events.${project.id}`, JSON.stringify(activities)); }, [activities, project.id]);
-  useEffect(() => { if (!dirtyRef.current && active) { setForm(toForm(active)); baseline.current = { id: active.id, version: active.version, status: active.status }; } }, [active?.id, active?.version, active?.status, dirty]);
+  useEffect(() => { if (!dirtyRef.current && active) { setForm(formWithWordAnswer(active)); baseline.current = { id: active.id, version: active.version, status: active.status }; } }, [active?.id, active?.version, active?.status, dirty]);
   useEffect(() => { setPage(1); }, [query, status, section, owner, special]);
   useEffect(() => { const index = requirements.findIndex((row) => row.id === focusedRequirementId); if (index >= 0) {setPage(Math.floor(index / 6) + 1);if(focusedRequirementId!==activeId){revealCard(requirements[index]);hydrate(requirements[index]);}} }, [focusedRequirementId]);
   useEffect(() => { setPage((old) => Math.min(old, Math.max(1, Math.ceil(filtered.length / 6)))); }, [filtered.length]);
@@ -560,25 +602,6 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
       }
     } catch (cause) { console.error('写入剪贴板失败', cause); }
     toast('当前浏览器未开放剪贴板权限，请手动选中复制', 'warning');
-  }
-  async function mergeRows(rowsToMerge) {
-    if (cardBusyRef.current || !onMergeRequirements || !canManageSource || !Array.isArray(rowsToMerge) || rowsToMerge.length < 2) { return false; }
-    const hasOpenReview = rowsToMerge.some(item => reviews.some(r => r.requirementId === item.id && r.kind !== 'deviation' && !['已关闭', '已取消'].includes(r.status)));
-    if (hasOpenReview) { toast('所选条款中存在进行中的评审，请先结束评审后再合并', 'warning'); return false; }
-    cardBusyRef.current = true;
-    setCardBusy(true);
-    try {
-      const merged = await onMergeRequirements(rowsToMerge);
-      if (merged && aliveRef.current) {
-        const mergedIds = new Set(rowsToMerge.map(item => item.id));
-        setSelected(old => old.filter(id => !mergedIds.has(id)));
-        hydrate(merged);
-      }
-      return Boolean(merged);
-    } finally {
-      cardBusyRef.current = false;
-      if (aliveRef.current) { setCardBusy(false); }
-    }
   }
   async function excludeRows(rowsToExclude, reason = '标记为无需应答') {
     if (cardBusyRef.current || !onBatchExcludeRequirements || !canManageSource || !Array.isArray(rowsToExclude) || !rowsToExclude.length) { return false; }
@@ -710,8 +733,6 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     if(aliveRef.current&&rows.length) { chooseRow(rows[0]); }
   }
   const canEditWordBody = !staleSource && actorRole !== '最终审批人' && (canManageSource || canEdit || canConfirm);
-  const activePaneIndex = active ? paneRows.findIndex(item => item.id === active.id) : -1;
-  const prevSameFileRow = activePaneIndex > 0 ? paneRows[activePaneIndex - 1] : null;
   const myNextPending = myRequirements.find(row => row.id !== active?.id && row.status !== '已确认') || myRequirements.find(row => row.id !== active?.id);
   const shortcutRef = useRef({});
   shortcutRef.current = {
@@ -744,14 +765,12 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   }, []);
   function handleSelectionBatchAction(kind, matchedRows) {
     if (!Array.isArray(matchedRows) || !matchedRows.length) { return; }
-    if (kind === 'merge') { void mergeRows(matchedRows); }
-    else if (kind === 'confirm') { void batchConfirmRows(matchedRows); }
+    if (kind === 'confirm') { void batchConfirmRows(matchedRows); }
     else if (kind === 'exclude') { void excludeRows(matchedRows, '文档框选标为无需应答'); }
   }
   function handleClauseQuickAction(kind) {
     if (!active) { return; }
     if (kind === 'confirm') { beginConfirm(); }
-    else if (kind === 'merge-prev' && prevSameFileRow) { void mergeRows([prevSameFileRow, active]); }
     else if (kind === 'exclude') {
       if (onBatchExcludeRequirements) { void excludeRows([active], '页边标为无需应答'); }
       else if (onDeleteExtractedRequirement) { setDeleteTarget(active); }
@@ -829,7 +848,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     onClick={()=>sourceReparse.open(project.id,reparseFileId)}><RefreshCw size={14}/><span className="rfq-editor-tools-label">重新解析</span></UiButton>;
   const sourceToolbar={fileAction:reparseAction,fileSelector:sourceSelector(active.sourceFileId||active.source||'manual'),actions:<><UiButton className={`btn btn-sm rfq-directory-trigger ${outlineOpen?'active':''}`} aria-label="展开文档目录" title="目录" aria-expanded={outlineOpen} onClick={()=>setOutlineOpen(!outlineOpen)}><BookOpen size={14}/><span className="count-pill">{responseRows.length}</span></UiButton><ResponseCardQuery compact filters={cardFilters} draft={cardFilterDraft} sources={cardSources} disabled={cardBusy} onDraftChange={setCardFilterDraft} onApply={applyCardFilters}/><UiButton className={`btn btn-sm rfq-response-toggle ${showResponses?'active':''}`} aria-label="应答标注" title={showResponses?'隐藏应答标注':'显示应答标注'} aria-pressed={showResponses} onClick={()=>setShowResponses(!showResponses)}>{showResponses?<Eye size={14}/>:<EyeOff size={14}/>}</UiButton></>};
   const selectedDirectoryRows = directoryRows.filter(row => selected.includes(row.id));
-  const directoryPanel=outlineOpen && <RfqDirectory documentOutline={documentOutline?.sourceKey===craftSourceKey(activeSourceAnchor)?documentOutline:undefined} onNavigateHeading={target=>void documentOutline?.navigateHeading?.(target)} onClose={()=>setOutlineOpen(false)}><label className="detail-outline-search"><Search size={14}/><UiInput className="input" aria-label="搜索要求" placeholder="搜索条款或要求" value={query} onChange={e => setQuery(e.target.value)}/></label><UiSelect className="select" aria-label="处理状态" value={status} onChange={e => setStatus(e.target.value)}><option>全部状态</option>{Object.values(RESPONSE_STATUS_LABELS).map(v => <option key={v}>{v}</option>)}</UiSelect><RequirementOutline busy={cardBusy} getStatusLabel={row => responseStatusLabel(row, reviews)} rows={directoryRows} selectedId={active.id} onSelect={row => { chooseRow(row); setOutlineOpen(false); }} selected={selected} onCheck={(id, checked) => { const row = directoryRows.find(item => item.id === id); if (checked && !canBatchConfirmRow(row) && !canManageSource) { toast(`当前账号不是「${row?.title || '该条款'}」的确认人：${confirmationOwner(row)}`); return; } setSelected(old => checked ? [...new Set([...old, id])] : old.filter(v => v !== id)); }} isCheckable={row => canBatchConfirmRow(row) || Boolean(canManageSource && (onMergeRequirements || onBatchExcludeRequirements))} checkTitle={row => canBatchConfirmRow(row) ? '可批量确认或合并' : canManageSource ? '可勾选用于合并或标为无需应答' : `不能批量确认：确认责任人 ${confirmationOwner(row)}`} onConfirmSection={items => void batchConfirmRows(items)} onMergeSection={canManageSource && onMergeRequirements ? items => void mergeRows(items) : undefined}/><div className="detail-outline-footer"><UiCheckbox aria-label="全选当前筛选条款" title="全选当前文件中符合筛选条件的条款" checked={directoryRows.length > 0 && selectedDirectoryCount === directoryRows.length} indeterminate={selectedDirectoryCount > 0 && selectedDirectoryCount < directoryRows.length} disabled={!directoryRows.length} onChange={event => selectDirectoryRows(event.target.checked)}>全选</UiCheckbox><UiButton className="text-link" onClick={() => { setQuery(''); setStatus('全部状态'); setSection('全部章节'); setOwner('全部责任人'); setSpecial('全部要求'); }}>重置筛选</UiButton><div className="detail-outline-batch-actions">{canManageSource && onMergeRequirements && selectedDirectoryRows.length >= 2 && <UiButton className="btn btn-sm" disabled={cardBusy} onClick={() => void mergeRows(selectedDirectoryRows)}>合并 {selectedDirectoryRows.length}</UiButton>}{canManageSource && onBatchExcludeRequirements && selectedDirectoryRows.length >= 1 && <UiButton className="btn btn-sm" disabled={cardBusy} onClick={() => void excludeRows(selectedDirectoryRows, '目录批量标为无需应答')}>无需应答</UiButton>}<UiButton className="btn btn-sm" disabled={!batchTargets.length || cardBusy} title={batchBlockedCount ? `已跳过 ${batchBlockedCount} 条当前账号无确认权限的条款` : '批量确认已勾选条款'} onClick={batchConfirm}>批量确认 {batchTargets.length || ''}</UiButton></div></div></RfqDirectory>;
+  const directoryPanel=outlineOpen && <RfqDirectory documentOutline={documentOutline?.sourceKey===craftSourceKey(activeSourceAnchor)?documentOutline:undefined} onNavigateHeading={target=>void documentOutline?.navigateHeading?.(target)} onClose={()=>setOutlineOpen(false)}><label className="detail-outline-search"><Search size={14}/><UiInput className="input" aria-label="搜索要求" placeholder="搜索条款或要求" value={query} onChange={e => setQuery(e.target.value)}/></label><UiSelect className="select" aria-label="处理状态" value={status} onChange={e => setStatus(e.target.value)}><option>全部状态</option>{Object.values(RESPONSE_STATUS_LABELS).map(v => <option key={v}>{v}</option>)}</UiSelect><RequirementOutline busy={cardBusy} getStatusLabel={row => responseStatusLabel(row, reviews)} rows={directoryRows} selectedId={active.id} onSelect={row => { chooseRow(row); setOutlineOpen(false); }} selected={selected} onCheck={(id, checked) => { const row = directoryRows.find(item => item.id === id); if (checked && !canBatchConfirmRow(row) && !canManageSource) { toast(`当前账号不是「${row?.title || '该条款'}」的确认人：${confirmationOwner(row)}`); return; } setSelected(old => checked ? [...new Set([...old, id])] : old.filter(v => v !== id)); }} isCheckable={row => canBatchConfirmRow(row) || Boolean(canManageSource && onBatchExcludeRequirements)} checkTitle={row => canBatchConfirmRow(row) ? '可批量确认' : canManageSource ? '可标为无需应答' : `不能批量确认：确认责任人 ${confirmationOwner(row)}`} onConfirmSection={items => void batchConfirmRows(items)}/><div className="detail-outline-footer"><UiCheckbox aria-label="全选当前筛选条款" title="全选当前文件中符合筛选条件的条款" checked={directoryRows.length > 0 && selectedDirectoryCount === directoryRows.length} indeterminate={selectedDirectoryCount > 0 && selectedDirectoryCount < directoryRows.length} disabled={!directoryRows.length} onChange={event => selectDirectoryRows(event.target.checked)}>全选</UiCheckbox><UiButton className="text-link" onClick={() => { setQuery(''); setStatus('全部状态'); setSection('全部章节'); setOwner('全部责任人'); setSpecial('全部要求'); }}>重置筛选</UiButton><div className="detail-outline-batch-actions">{canManageSource && onBatchExcludeRequirements && selectedDirectoryRows.length >= 1 && <UiButton className="btn btn-sm" disabled={cardBusy} onClick={() => void excludeRows(selectedDirectoryRows, '目录批量标为无需应答')}>无需应答</UiButton>}<UiButton className="btn btn-sm" disabled={!batchTargets.length || cardBusy} title={batchBlockedCount ? `已跳过 ${batchBlockedCount} 条当前账号无确认权限的条款` : '批量确认已勾选条款'} onClick={batchConfirm}>批量确认 {batchTargets.length || ''}</UiButton></div></div></RfqDirectory>;
   return <div className="response-page rfq-detail">
     {selectionDialog}
     {parsingFiles.length>0&&<Notice loading>正在解析：{parsingFiles.map(file=>file.name).join('、')}</Notice>}
@@ -838,7 +857,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     <div className="response-workbench detail-layout rfq-splitter-layout" ref={detailLayoutRef}><Splitter style={{height:narrowWorkbench?1100:'100%'}} className="rfq-workbench-splitter" layout={narrowWorkbench?'vertical':'horizontal'} onResize={sizes=>{const total=sizes.reduce((sum,size)=>sum+size,0);if(total) { setPaneShare(sizes[0]/total*100); }}}>
       <Splitter.Panel size={paneShare+'%'} min={narrowWorkbench?280:320}><div className="detail-document-column">
 
-        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onDirectAddSelection={directSelectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,confirmed:confirmedLocked,canConfirm:Boolean(canConfirm&&!openReview&&!active.pendingReviewProposal),canMergePrev:Boolean(prevSameFileRow&&canManageSource&&onMergeRequirements&&!openReview),canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })}/>
+        <SourceDocumentPane toolbar={sourceToolbar} directory={directoryPanel} onDocumentOutlineChange={setDocumentOutline} allComments={allProjectComments} people={mentionPeople} canEditRow={paneEditRow} onProjectCommentsChange={changeProjectComments} canManageOffice={!staleSource&&canPerform(actorRole,'source:manage',{state:appState,actorId,projectId:project.id})} canEditBody={canEditWordBody} editorHandleRef={editorHandleRef} officeUser={{id:actorId,name:personName(appState,actorId)}} focusOnMount={Boolean(route?.requirementId)} file={activeFile} onExtractSelection={selectionAction(activeFile)} onDirectAddSelection={directSelectionAction(activeFile)} onSelectionBatchAction={handleSelectionBatchAction} onClauseQuickAction={handleClauseQuickAction} activeClauseMeta={{id:active.id,title:active.title,confirmed:confirmedLocked,canConfirm:Boolean(canConfirm&&!openReview&&!active.pendingReviewProposal),canExclude:Boolean(canManageSource&&(onBatchExcludeRequirements||onDeleteExtractedRequirement)&&!staleSource&&active.backendVersion!=null),busy:cardBusy}} rows={paneRows} selectedAnchor={activeSourceAnchor} showResponses={showResponses} quoteDraft={quoteDraft} responsePreview={paneResponsePreview} comments={projectComments} activeCommentId={activeCommentId} onQuote={canEdit ? (quote, anchor) => focusSource(anchor, { quote }) : null} onSelectAnchor={anchor => focusSource(anchor)} onUnlinkedComment={openUnlinkedComment} onSelectComment={(commentId, anchor, options) => focusSource(anchor, { commentId,editComment:Boolean(options?.edit) })} onReadAnswers={applyReadWordAnswers}/>
       </div></Splitter.Panel>
       <Splitter.Panel size={(100-paneShare)+'%'} min={narrowWorkbench?360:380}><div className="response-processing detail-business">{detailTabs}<div className="detail-side-content" ref={detailSideRef}>
 
