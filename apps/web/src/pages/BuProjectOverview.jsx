@@ -29,7 +29,7 @@ export default function BuProjectOverview({data,isMock,query,stage,focus,onFilte
    const round=approval.byProject[p.id];
    return <div className="bu-table-stack"><span className={round?.status==='已退回'?'bu-attention':undefined}>{approvalHours(round?.hours)}{round?.hours!=null&&' 小时'}</span><Text type={round?.status==='已退回'?'danger':'secondary'}>{round?.status==='审批中'?(round.hours!=null?'待审中 · 持续计时':'待审中 · 提交时间未记录'):round?.status||'暂无审批记录'}</Text></div>;
   }},
-  {title:<BuMetricLabel metric="条款确认"/>,key:'confirmation',search:false,width:145,render:(_,p)=><div className="bu-table-stack"><span>{p.confirmed} / {p.total}</span><Progress percent={p.total?Math.round(p.confirmed/p.total*100):0} showInfo={false} size="small"/></div>},
+  {title:<BuMetricLabel metric="条款评审"/>,key:'confirmation',search:false,width:145,render:(_,p)=><div className="bu-table-stack"><span>{p.reviewing} / {p.total}</span><Progress percent={p.total?Math.round(p.reviewing/p.total*100):0} showInfo={false} size="small"/></div>},
   {title:<BuMetricLabel metric="未完成事项"/>,key:'pending',search:false,width:170,sorter:(a,b)=>a.pending-b.pending,render:(_,p)=><div className="bu-table-stack"><span>{p.pending} 项待办{p.overdueTasks>0&&<Text type="danger"> · {p.overdueTasks} 逾期</Text>}</span><Text type="secondary">评审 {p.reviews} · 复核 {p.rechecks}</Text></div>},
   {title:<BuMetricLabel metric="截止日期"/>,dataIndex:'deadline',search:false,width:135,sorter:(a,b)=>(a.deadline||'9999').localeCompare(b.deadline||'9999'),render:(_,p)=><div className="bu-table-stack"><Text type={p.overdue?'danger':undefined}>{p.deadline||'未设置'}</Text>{p.overdue&&<Badge status="error" text="已逾期"/>}</div>},
   {title:'操作',key:'actions',search:false,width:120,fixed:'right',render:(_,p)=>isMock?<Text type="secondary">模拟项目</Text>:<Button type="link" aria-label={`配置人员 ${p.id}`} onClick={()=>navigate('bu-admin',null,{projectId:p.id})}>配置人员<ArrowUpRight size={12}/></Button>},
@@ -40,8 +40,8 @@ export default function BuProjectOverview({data,isMock,query,stage,focus,onFilte
    <BuPanel title="项目阶段分布" extra={<Tag>{stats.projects} 个项目</Tag>}>
     <div className="bu-stage-list">{stages.map((item,index)=><button type="button" key={item.label} className={`bu-stage-item ${stage===item.label?'is-selected':''}`} aria-pressed={stage===item.label} onClick={()=>onStage(stage===item.label?'all':item.label)}><Badge color={stageStrokes[index]} text={item.label}/><strong>{item.count}<small>个</small></strong><Progress percent={stats.projects?item.count/stats.projects*100:0} showInfo={false} size="small" strokeColor={stageStrokes[index]}/></button>)}</div>
    </BuPanel>
-   <BuPanel title="条款确认进度" extra={<Tag color="blue">{stats.totalRequirements} 条</Tag>}>
-    <div className="bu-confirm-body"><div className="bu-confirm-summary"><Progress type="circle" percent={stats.confirmationRate} size={112} strokeWidth={8}/><BuMetricLabel metric="确认完成率"/></div><div className="bu-confirm-details"><div><BuMetricLabel metric="已确认条款"/><Text strong>{stats.confirmedRequirements}</Text></div><div><BuMetricLabel metric="待完成条款"/><Text strong>{stats.totalRequirements-stats.confirmedRequirements}</Text></div><Text type="secondary">需复核条款计入待完成</Text></div></div>
+   <BuPanel title="条款评审进度" extra={<Tag color="blue">{stats.totalRequirements} 条</Tag>}>
+    <div className="bu-confirm-body"><div className="bu-confirm-summary"><Progress type="circle" percent={stats.reviewingRate} size={112} strokeWidth={8}/><BuMetricLabel metric="评审中占比"/></div><div className="bu-confirm-details"><div><BuMetricLabel metric="评审中条款"/><Text strong>{stats.reviewingRequirements}</Text></div><div><BuMetricLabel metric="其余条款"/><Text strong>{stats.totalRequirements-stats.reviewingRequirements}</Text></div><Text type="secondary">以未关闭评审统计，不含历史人工确认</Text></div></div>
    </BuPanel>
   </div>
   <ProTable className="bu-project-panel rfq-ant-table" formRef={formRef} rowKey="id" columns={columns} dataSource={rows}

@@ -89,10 +89,8 @@ test('MySQL SR previews approved clause results and downloads the Word body expo
  assert.doesNotMatch(h.host.textContent,/模板与映射|内部草稿|提交与定稿检查/);
  const preview=h.host.querySelector('tbody');
  assert.match(preview.textContent,/客户要求.*Comply.*批准的应答/);
- await act(async()=>{button('导出文档',h.host).click();for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));});
- const planCall=downloads.find(([url])=>String(url).endsWith('/export-plan'));
- assert.ok(planCall,'导出前应先拉取每张表的导出计划');
- await act(async()=>{button('确认导出',document).click();for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));});
+ await act(async()=>{button('导出正式应答文档',h.host).click();for(let i=0;i<8;i++)await new Promise(r=>setTimeout(r,0));});
+ assert.equal(downloads.some(([url])=>String(url).endsWith('/export-plan')),false,'正式导出不再拉取表格识别计划');
  const exportCall=downloads.find(([url])=>String(url).endsWith('/annotated-export'));
  assert.equal(exportCall[0],'/api/rfq/projects/P/snapshots/S/annotated-export');
  assert.equal(exportCall[1],'Bearer test-token');
@@ -109,7 +107,7 @@ test('MySQL SR previews approved clause results and downloads the Word body expo
  await h.render(React.createElement(h.ExportPage,{...props,requirements:revised,appState:revisedState}));
  assert.match(h.host.querySelector('tbody').textContent,/修订中的应答/);
  assert.doesNotMatch(h.host.textContent,/模板|映射/);
- assert.equal(button('导出文档',h.host).disabled,true);
+ assert.equal(button('导出正式应答文档',h.host).disabled,true);
 });
 
 test('project workspace omits stage navigation and retains the header export action',async()=>{

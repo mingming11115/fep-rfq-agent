@@ -1,10 +1,10 @@
 import React, { useRef, useState } from 'react';
 import { Button, Input, Popover, Select, Tabs } from 'antd';
 import { Search, SlidersHorizontal } from "./icons";
-import {RESPONSE_STATUS_LABELS} from '../responseCardQueue';
+import {RESPONSE_STAT_TABS} from '../responseCardQueue';
 
 export const EMPTY_CARD_FILTERS = { query: '', status: 'all', source: 'all', type: 'all' };
-const groups = [['all', '全部'], ...Object.entries(RESPONSE_STATUS_LABELS)];
+const groups = Object.entries(RESPONSE_STAT_TABS);
 
 export function ResponseCardQuery({ filters, draft, sources = [], disabled, onDraftChange, onApply, compact=false }) {
   const [open, setOpen] = useState(false);

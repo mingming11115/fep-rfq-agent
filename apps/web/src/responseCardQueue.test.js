@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectResponseCards, responseCardStats, nextResponseCard, transitionConfirmedCard, guardCardNavigation } from './responseCardQueue.js';
+import { selectResponseCards, responseCardStats, nextResponseCard, guardCardNavigation, responseCardStatTab, RESPONSE_STAT_TABS } from './responseCardQueue.js';
 import * as responseQueue from './responseCardQueue.js';
 
 const rows = [
@@ -16,9 +16,11 @@ const reviews = [
   { id: 'closed', requirementId: 'e', kind: 'review', status: '已关闭' },
 ];
 
-test('statistics count each response once and keep open matters and unapplied proposals waiting', () => {
-  assert.deepEqual(responseCardStats(rows, reviews), { all: 5, pending: 1, confirmed: 1, waiting: 3 });
-  assert.deepEqual(responseCardStats([], []), { all: 0, pending: 0, confirmed: 0, waiting: 0 });
+test('statistics split open matters into waiting and the rest into ordinary without confirmation buckets', () => {
+  assert.deepEqual(RESPONSE_STAT_TABS, { all: '全部', waiting: '评审中', ordinary: '普通条款' });
+  assert.deepEqual(responseCardStats(rows, reviews), { all: 5, waiting: 3, ordinary: 2 });
+  assert.deepEqual(responseCardStats([], []), { all: 0, waiting: 0, ordinary: 0 });
+  assert.deepEqual(rows.map(row => responseCardStatTab(row, reviews)), ['ordinary', 'waiting', 'waiting', 'ordinary', 'waiting']);
 });
 
 test('response status wording follows the same review-aware grouping as the filters', () => {
@@ -33,9 +35,10 @@ test('response status wording follows the same review-aware grouping as the filt
 test('combined search type status and deviation filters select linked response cards', () => {
   assert.deepEqual(selectResponseCards(rows, reviews, { query: '核实排产', type: 'review', status: 'waiting', source: '条件差异' }).map(r => r.id), ['b']);
   assert.deepEqual(selectResponseCards(rows, reviews, { type: 'clarification' }).map(r => r.id), ['c']);
-  assert.deepEqual(selectResponseCards(rows, reviews, { status: 'pending', query: '顾工' }).map(r => r.id), ['a']);
+  assert.deepEqual(selectResponseCards(rows, reviews, { status: 'ordinary', query: '顾工' }).map(r => r.id), ['a']);
   assert.deepEqual(selectResponseCards(rows, reviews, { query: '不存在' }), []);
-  assert.deepEqual(selectResponseCards(rows, reviews, { status: 'confirmed' }).map(r => r.id), ['d']);
+  assert.deepEqual(selectResponseCards(rows, reviews, { status: 'ordinary' }).map(r => r.id), ['a', 'd']);
+  assert.deepEqual(selectResponseCards(rows, reviews, { status: 'waiting' }).map(r => r.id), ['b', 'c', 'e']);
 });
 
 test('next response follows the current filtered order and wraps past confirmed and deferred cards', () => {
@@ -46,26 +49,6 @@ test('next response follows the current filtered order and wraps past confirmed 
   assert.equal(nextResponseCard([rows[3]], 'missing'), null);
   assert.equal(nextResponseCard(rows, 'a', ['b', 'c', 'e']), null);
   assert.equal(nextResponseCard([], 'missing'), null);
-});
-
-test('failed confirmation leaves the current card in place without animation or advancement', async () => {
-  const events = [];
-  assert.equal(await transitionConfirmedCard({ confirm: () => false, animate: () => events.push('animate'), advance: () => events.push('advance') }), false);
-  assert.deepEqual(events, []);
-  await assert.rejects(transitionConfirmedCard({ confirm: () => { throw new Error('stale version'); }, animate: () => events.push('animate'), advance: () => events.push('advance') }), /stale version/);
-  assert.deepEqual(events, []);
-});
-
-test('the next card is revealed only after successful confirmation and completed motion', async () => {
-  const events = [];
-  let finish;
-  const animation = new Promise(resolve => { finish = resolve; });
-  const pending = transitionConfirmedCard({ confirm: () => { events.push('confirmed'); return true; }, animate: async () => { events.push('animate'); await animation; }, advance: () => events.push('advance') });
-  await Promise.resolve();
-  assert.deepEqual(events, ['confirmed', 'animate']);
-  finish();
-  assert.equal(await pending, true);
-  assert.deepEqual(events, ['confirmed', 'animate', 'advance']);
 });
 
 test('leaving a dirty inline issue still checks the response draft before navigating', () => {

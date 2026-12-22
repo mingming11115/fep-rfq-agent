@@ -1,4 +1,4 @@
-import { canReviewWithoutManualConfirmation, captureSystemRecommendation, getUnconfirmedComplyRows } from './responseRecommendation.js';
+import { captureSystemRecommendation, getUnconfirmedComplyRows } from './responseRecommendation.js';
 import { answerRemark, mergeAnswerConditions, normalizeResponseRemark } from './responseFields.js';
 import { blocksConfirmation } from './confirmationPolicy.js';
 
@@ -52,6 +52,13 @@ export function requirementValidation(row) {
   return issues;
 }
 
+/** 审批/导出门禁只检查来源结构：左侧 Word 是唯一交付正文，不再用右侧数据库的结论/证据作为卡点。 */
+export function exportSourceValidation(row) {
+  const issues = [];
+  if (!hasText(row.original)) { issues.push('请填写客户要求原文'); }
+  return issues;
+}
+
 export function applyRequirementEdit(row, patch) {
   const updated = { ...normalizeResponseRemark(row), ...normalizeResponseRemark(patch) };
   if (Object.hasOwn(patch, 'draft') || Object.hasOwn(patch, 'conditions')) {
@@ -83,9 +90,8 @@ export function getExportIssues(requirements = [], reviews = [], projectId) {
   const issues = [];
   if (requirements.length === 0) { issues.push({ id: 'empty-requirements', label: '应答矩阵', message: '尚无可提交的要求条目，请先解析并确认客户要求' }); }
   for (const row of requirements) {
-    const messages = requirementValidation(row);
+    const messages = exportSourceValidation(row);
     if(row.pendingReviewProposal) { messages.push('评审或澄清建议尚未核对'); }
-    if (row.status !== '已确认' && !canReviewWithoutManualConfirmation(row,projectId)) { messages.unshift('条目尚未完成内部确认；系统未推荐 Comply 的条目须人工确认'); }
     if (messages.length) { issues.push({ id: row.id,objectType:'requirement',objectId:row.id,route:{page:'response',requirementId:row.id,fileId:row.sourceFileId,sourceVersion:row.sourceVersion}, label: `${row.clause || ''} ${row.title || '要求条目'}`.trim(), message: messages.join('；') }); }
   }
   for (const review of reviews) {
