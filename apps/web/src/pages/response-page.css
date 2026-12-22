@@ -24,5 +24,6 @@
 .match-deviation-library-name { font-size: 13px; color: #434343; }
 .match-deviation-library .ant-tag { margin-inline-end: 0; }
 @media(max-width:520px){.match-deviation-libraries{grid-template-columns:1fr}}
-.response-confirmation-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.response-confirmation-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
 .response-confirmation-meta .ant-tag { margin: 0; }
+.match-candidate-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 4px; }

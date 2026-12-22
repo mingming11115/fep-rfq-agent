@@ -145,11 +145,13 @@ function eventType(event) { return /权限|账号|成员|身份/.test(event.acti
 function eventDetail(event) { try { const parsed = JSON.parse(event.detail); return parsed && typeof parsed === 'object' ? parsed : { summary: event.detail }; } catch { console.error('解析审计事件详情失败'); return { summary: event.detail }; } }
 function DisplayValue({ value }) { return value === undefined || value === null ? <p className="muted">该事件未记录结构化内容，详情以原始事件说明为准。</p> : <pre className="mg-json">{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>; }
 export function AuditPage({ project, audit = [], actorRole, navigate }) {
-  const emptyFilters = { query: '', actor: '', type: '', action: '', result: '', from: '', to: '', scope: 'all' };
+  const emptyFilters = { query: '', actor: '', type: '', action: '', result: '', from: undefined, to: undefined, scope: 'all' };
   const [filters, setFilters] = useState(emptyFilters), [page, setPage] = useState(1), [detail, setDetail] = useState(null);
   const filtered = useMemo(() => audit.filter((event) => {
     const date = String(event.time || '').replaceAll('/', '-').slice(0, 10);
-    return `${event.id} ${event.action} ${event.object} ${eventDetail(event).summary || ''}`.toLowerCase().includes(filters.query.toLowerCase()) && (!filters.actor || event.actor === filters.actor) && (!filters.type || eventType(event) === filters.type) && (!filters.action || event.action === filters.action) && (!filters.result || event.result === filters.result) && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to) && (filters.scope !== 'current' || event.object?.includes(project.id));
+    const fromDate = filters.from ? String(filters.from).slice(0, 10) : '';
+    const toDate = filters.to ? String(filters.to).slice(0, 10) : '';
+    return `${event.id} ${event.action} ${event.object} ${eventDetail(event).summary || ''}`.toLowerCase().includes(filters.query.toLowerCase()) && (!filters.actor || event.actor === filters.actor) && (!filters.type || eventType(event) === filters.type) && (!filters.action || event.action === filters.action) && (!filters.result || event.result === filters.result) && (!fromDate || date >= fromDate) && (!toDate || date <= toDate) && (filters.scope !== 'current' || event.object?.includes(project.id));
   }), [audit, filters, project.id]);
   const currentPage = Math.min(page, Math.max(1, Math.ceil(filtered.length / 8)));
   return <div className="management-page"><Heading title="审计记录" description="按授权范围查询实际操作、对象版本与处理结果，保留完整追溯链。" actions={<span className="mg-readonly"><LockKeyhole size={15}/>只读记录</span>}/><section className="panel"><QueryFilter className="rfq-query-form" layout="vertical" defaultCollapsed={false}

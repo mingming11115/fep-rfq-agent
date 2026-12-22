@@ -125,7 +125,8 @@ export function createCraftProjectEditor({frame,root,tools,source,reference,revi
     const value={ready:Boolean(boundToken),synchronizing:busy,outlineVisible:engine==='wordcraft'&&Boolean(snapshot?.outlineVisible),source:snapshot?.source||{status:'waiting'},
       editorToolsControlled:engine==='wordcraft'&&Boolean(snapshot?.editorToolsControlled),editorToolsVisible:engine==='wordcraft'&&Boolean(snapshot?.editorToolsVisible),
       documentOutline:{document:boundToken,revision:snapshot?.headingOutline?.revision??null,items:snapshot?.headingOutline?.items||[],ready:Boolean(boundToken),supported:engine==='wordcraft'&&Boolean(snapshot?.headingOutline)},
-      geometry:{selectedId:snapshot?.source?.selectedId,status:snapshot?.source?.status,clip:snapshot?.clip,ranges:snapshot?.sourceRanges||[]},
+      geometry:{selectedId:snapshot?.source?.selectedId,status:snapshot?.source?.status,clip:snapshot?.clip,ranges:snapshot?.sourceRanges||[],pages:snapshot?.pages||[]},
+      selectionRect:snapshot?.selection||null,
       nativeNotes:snapshot?.notes||[],nativeActiveId:snapshot?.active,hasTextSelection:snapshot?.hasTextSelection===true,
       unlinked:(merged.unlinked||[]).map(({id,nativeKey,text,author,reason})=>({id,nativeKey,text,author,reason})),conflicts:merged.conflicts||[]};
     const key=JSON.stringify(value);if(key!==lastState){lastState=key;onState(value);}
