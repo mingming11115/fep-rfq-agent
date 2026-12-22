@@ -32,7 +32,7 @@ import {assertCapabilityProcess} from '../modelProcessDomain';
 import {getSourceUploadRoute} from '../navigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Search, RefreshCw, ArrowRight, Check, ChevronLeft, ChevronRight, ChevronDown, CornerUpLeft, FileText, BookOpen, AlertCircle, LoaderCircle, ExternalLink, Plus, Save, Send, X, Filter, CheckCircle2, MoreHorizontal, Eye, EyeOff, Trash2 } from "../components/icons";
+import { Search, RefreshCw, ArrowRight, Check, ChevronLeft, ChevronRight, ChevronDown, FileText, BookOpen, AlertCircle, LoaderCircle, ExternalLink, Plus, Save, Send, X, Filter, CheckCircle2, MoreHorizontal, Eye, EyeOff, Trash2 } from "../components/icons";
 import { Modal, Drawer, StatusBadge, EmptyState } from '../components/ui';
 import { applyRequirementEdit, confirmationValidation, mergeAnswerConditions, RESPONSE_CONCLUSIONS } from '../domain';
 import { answerRemark, singleLineReply } from '../responseFields';
@@ -142,7 +142,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     });
   }
   useEffect(() => { setDetailTab(detailSection(route?.page)); }, [route?.page]);
-  const [processTab,setProcessTab]=useState('差距与应答'),[showResponses,setShowResponses]=useState(true);
+  const [processTab,setProcessTab]=useState('差距与应答'),[showResponses,setShowResponses]=useState(false);
   useEffect(() => { if (!(detailTab === 'activity' && activeCommentId)) { detailSideRef.current?.scrollTo({ top: 0 }); } }, [detailTab]);
   const [rightTab, setRightTab] = useState(initialRow?.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(initialRow?.matchLevel) ? 'capability' : 'standard');
   const [candidateIndex, setCandidateIndex] = useState(0);
@@ -276,6 +276,21 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   }
   function hydrate(row) { if (!row) { return; } prefilledRun.current = null; setActiveId(row.id); setForm(toForm(row)); baseline.current = { id: row.id, version: row.version, status: row.status }; clearDirty(); setRightTab(row.matchLevel === 'history' ? 'history' : ['capability', 'none'].includes(row.matchLevel) ? 'capability' : 'standard'); setCandidateIndex(0); setShowMore(false); setError(''); setQueueDone(false); setReviewForm(null); reviewFormRef.current = null; setInlineReviewId(null); setInlineReviewAction(null); }
   function edit(field, value) { if (!canEdit || cardBusyRef.current) { return; } setForm((old) => ({ ...old, [field]: value })); dirtyRef.current = true; setDirty(true); }
+  function syncAnswersToWord(overrideId, overridePatch) {
+    const handle = editorHandleRef.current;
+    if (!handle?.syncAnswers || !activeFile) { return; }
+    const answers = paneRows.map(row => {
+      const patched = row.id === overrideId ? { ...row, ...overridePatch } : row;
+      const conclusion = patched.conclusion || '';
+      if (!conclusion || conclusion === '待确认') { return null; }
+      const primaryRef = Array.isArray(row.sourceRefs) && row.sourceRefs.length ? row.sourceRefs[0] : null;
+      const anchor = primaryRef?.anchor || row.sourceAnchor || '';
+      const quote = primaryRef?.quote || row.originalText || row.original || row.description || '';
+      const remark = singleLineReply(patched.draft ?? patched.answer ?? '');
+      return { anchor, quote, conclusion, remark, indexedWordSource: Boolean(primaryRef?.anchor) };
+    }).filter(Boolean);
+    if (answers.length) { void handle.syncAnswers(answers); }
+  }
   function requestTransition(next) { if (cardBusyRef.current) { return false; } return guardCardNavigation({ dirty: false, onBlock: action => action(), previous: issueGuardRef.current }, next); }
   function guardedDetail(next, sourceRow) {
     const officeSource = sourceRow ? makeSourceAnchor({ ...sourceRow, projectId: project.id }) : undefined;
@@ -377,7 +392,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
   async function finishConfirmation(row, nextId, patch) {
     try {
       const success = await transitionConfirmedCard({
-        confirm: async () => { const success = await (patch ? onConfirm(row.id, row.version || 1, patch, matchChoice) : onConfirm(row.id, row.version || 1)); if (success !== false) { clearDirty(); if (!databaseBacked) { addActivity('确认应答', `绑定条目版本 V${row.version || 1}`, row.id); } setModal(null); } return success; },
+        confirm: async () => { const success = await (patch ? onConfirm(row.id, row.version || 1, patch, matchChoice) : onConfirm(row.id, row.version || 1)); if (success !== false) { clearDirty(); if (!databaseBacked) { addActivity('确认应答', `绑定条目版本 V${row.version || 1}`, row.id); } setModal(null); syncAnswersToWord(row.id, patch || { conclusion: row.conclusion, draft: row.draft }); } return success; },
         animate: () => animateCardMotion(),
         advance: () => advanceCard(nextId),
       });
@@ -448,7 +463,9 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
     cardBusyRef.current=true;setCardBusy(true);
     try { if (await onUpdateRequirement(active.id, patch,baseline.current.version||1,choiceOverride ?? matchChoice) === false) { return false; } }
     finally {cardBusyRef.current=false;if(aliveRef.current) { setCardBusy(false); }}
-    clearDirty(); addActivity('保存应答草稿', '草稿已保存，未自动确认'); toast('草稿已保存；最终确认状态仍需单独操作'); return true;
+    clearDirty(); addActivity('保存应答草稿', '草稿已保存，未自动确认'); toast('草稿已保存；最终确认状态仍需单独操作');
+    syncAnswersToWord(active.id, patch);
+    return true;
   }
   useEffect(() => { localStorage.setItem(`rfq.response.events.${project.id}`, JSON.stringify(activities)); }, [activities, project.id]);
   useEffect(() => { if (!dirtyRef.current && active) { setForm(toForm(active)); baseline.current = { id: active.id, version: active.version, status: active.status }; } }, [active?.id, active?.version, active?.status, dirty]);
@@ -841,7 +858,6 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
       <div className="response-confirmation-meta">
         <StatusBadge status={responseStatusLabel(active, reviews)}/>
         {dirty && <span role="status" aria-label="应答保存状态" className="response-save-state dirty">● 应答未保存</span>}
-        {prevSameFileRow && canManageSource && onMergeRequirements && !openReview && <UiButton type="button" className="text-link rfq-merge-prev-btn" disabled={cardBusy} title={`将本条合并入上一条「${prevSameFileRow.title}」`} onClick={() => void mergeRows([prevSameFileRow, active])}><CornerUpLeft size={13}/>并入上一条</UiButton>}
       </div>
     </div>
   </>}>
@@ -862,7 +878,7 @@ export function ResponsePage({ detailPanels = {}, project, requirements = [], re
           onCopyText={copyToClipboard} onAdoptCandidate={applyMatch}
           onOpenSource={(doc,candidate) => setSourcePreview({doc,candidate})}/>}
         <AssessmentPanel key={active.id} sourceScope={activeSourceAnchor} row={active} project={project} suggestion={suggestion} retrieval={retrieval}
-          conclusion={form.conclusion} onConclusionChange={value => edit('conclusion', value)}
+          conclusion={form.conclusion} onConclusionChange={value => { edit('conclusion', value); syncAnswersToWord(active.id, { conclusion: value, draft: form.draft }); }}
           responseAnswer={replyHints[form.conclusion] && <div className="response-form response-answer-fields">
             <Field label="备注">
               <UiInput aria-label="备注" value={singleLineReply(form.draft)} readOnly={!canEdit}

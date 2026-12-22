@@ -60,6 +60,66 @@ const exportColumns = [
 const PREVIEW_PAGE_SIZE = 50;
 const defaultMapping = Object.fromEntries(exportColumns.map(({key}) => [key, key]));
 const defaultTemplate = { id: 'standard', title: '标准 RFQ 应答矩阵', version: 'V2.1', description: '逐条列出客户要求、结论与最终答复，适合技术应答。' };
+const EXPORT_CONCLUSIONS = ['Comply', '有条件 Comply', '不满足', '不适用'];
+const exportStrategyLabel = { independent_checkbox_cols: '独立勾选列', checkbox_group_col: '同格勾选组', dropdown_col: '下拉框', text_col: '文字列', comment_fallback: '转 Word 批注' };
+
+/** 解析响应头 X-Export-Summary（total=14;filledControl=6;filledText=5;fallbackComments=3）。 */
+function parseExportSummary(raw) {
+  if (!raw) { return null; }
+  const values = {};
+  for (const part of raw.split(';')) {
+    const [key, value] = part.split('=');
+    if (key && value !== undefined) { values[key.trim()] = Number(value); }
+  }
+  if (!Number.isFinite(values.total)) { return null; }
+  return { total: values.total, filledControl: values.filledControl || 0, filledText: values.filledText || 0, fallbackComments: values.fallbackComments || 0 };
+}
+
+/**
+ * 导出前确认弹窗：逐表展示识别出的回填策略与缩写映射，允许就地改一个字母。
+ * 未获取到计划时也能确认导出，后端会按确定性规则自动降级。
+ */
+function ExportPlanDialog({ files, loading, error, edits, onChange, onConfirm, onClose, exporting }) {
+  const tables = (files || []).flatMap((file) => (file.tables || []).map((table) => ({ file, table })));
+  const fallbackCount = tables.filter(({ table }) => table.plan?.strategy === 'comment_fallback' || (table.plan?.confidence ?? 1) < 0.6).length;
+  return <Modal title="导出正式应答文档" width={760} onClose={onClose}
+    footer={<>
+      <UiButton className="btn" onClick={onClose}>取消</UiButton>
+      <UiButton className="btn btn-primary" loading={exporting} disabled={loading} onClick={onConfirm}>确认导出</UiButton>
+    </>}>
+    <Notice>正文回填会按下列识别结果写入勾选框、下拉框或文字列；未识别到答复列的表格自动转为 Word 批注，不改动原件结构。</Notice>
+    {loading && <p className="muted flow-small">正在识别每张表的填写方式…</p>}
+    {!loading && error && <Notice type="warning">无法获取表格识别结果（{error}），导出时将由后端按规则自动处理。</Notice>}
+    {!loading && !error && !tables.length && <Notice type="warning">本次原件中未识别到表格，导出将仅写入正文段落。</Notice>}
+    {!!tables.length && <p className="muted flow-small">共 {tables.length} 张表，其中 {fallbackCount} 张未检测到答复列。</p>}
+    <div className="flow-plan-list">
+      {tables.map(({ file, table }) => {
+        const plan = table.plan || {};
+        const key = `${file.sourceFileId}::${table.tableIndex}`;
+        const values = edits[key] || {};
+        const fallback = plan.strategy === 'comment_fallback' || (plan.confidence ?? 1) < 0.6;
+        return <div className={`flow-plan-card${fallback ? ' flow-plan-card-muted' : ''}`} key={key}>
+          <div className="flow-plan-head">
+            <strong>表 {table.tableIndex + 1}</strong>
+            <UiTag className={`badge ${fallback ? 'warning' : 'success'}`}>{exportStrategyLabel[plan.strategy] || plan.strategy || '待识别'}</UiTag>
+            <span className="muted flow-small">{table.headerSummary || file.fileName}</span>
+          </div>
+          {fallback
+            ? <p className="muted flow-small">未检测到答复列，将自动转为 Word 批注保护原件。</p>
+            : <div className="flow-plan-map">{EXPORT_CONCLUSIONS.map((conclusion) => <label key={conclusion}>
+                <span>{conclusion}</span>
+                <UiInput className="input" value={values[conclusion] ?? ''} disabled={plan.strategy === 'independent_checkbox_cols'}
+                  placeholder="（原件无对应值）" onChange={(e) => onChange(key, conclusion, e.target.value)}/>
+              </label>)}</div>}
+          {plan.strategy === 'independent_checkbox_cols'
+            ? <p className="muted flow-small">按独立应答列打勾，无需缩写映射。</p>
+            : null}
+          {plan.reason && <p className="muted flow-small">识别依据：{plan.reason}</p>}
+        </div>;
+      })}
+    </div>
+  </Modal>;
+}
 
 export function ExportPage({ project, requirements: projectRequirements = [], reviews: projectReviews = [], snapshots = [], appState, permissionContext, onSnapshot, onExportScope, onExported, route,canBusinessAction,taskContextError,toast, navigate, actorRole,actorId, launchOnly = false, onClose, onSubmitted, logEvent = () => {} }) {
   const databaseBacked=appState?.dataSource==='mysql';
@@ -83,6 +143,8 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
   const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [planState, setPlanState] = useState(null);
+  const [planEdits, setPlanEdits] = useState({});
   const detail = projectSnapshots.find((s) => s.id === detailId);
   const savedApproval = (() => { if(databaseBacked) { return null; } try { return JSON.parse(localStorage.getItem(`fep-rfq-management-approval-${project.id}`) || 'null'); } catch { console.error('读取本地管理审批记录失败'); return null; } })();
   const effectiveApproval = project.approvalConfig !== undefined ? project.approvalConfig : savedApproval || { final: '最终审批人' };
@@ -154,15 +216,72 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
     logEvent(label,current.id,reason);toast((saved.status || patch.status)==='已批准'?'SR与技术组已全部通过，可正式导出':(saved.status || patch.status)==='已退回'?'快照已退回，修改重提后需重新评审':'本人已通过，继续等待其他必需评审人');setAction(null);
   }
 
+  const exportPath = `/projects/${encodeURIComponent(project.id)}/snapshots/${encodeURIComponent(latest?.id || '')}`;
+
+  /** 打开导出确认弹窗：先拉取每张表的识别结果，识别偏差可以就地改一个字母。 */
+  async function openExportConfirm() {
+    if (!canDownload || !exportCheck.valid || exporting || !latest) { return; }
+    setAction('export');
+    setError('');
+    setPlanState({ loading: true, files: [], error: '' });
+    try {
+      const files = await api.post(`${exportPath}/export-plan`, {});
+      setPlanState({ loading: false, files: files || [], error: '' });
+      const defaults = {};
+      for (const file of files || []) {
+        for (const table of file.tables || []) {
+          defaults[`${file.sourceFileId}::${table.tableIndex}`] = { ...(table.plan?.valueMap || {}) };
+        }
+      }
+      setPlanEdits(defaults);
+    } catch (err) {
+      console.error('获取导出计划失败', err);
+      setPlanState({ loading: false, files: [], error: err.message });
+    }
+  }
+
+  function editPlanValue(key, conclusion, value) {
+    setPlanEdits((current) => ({ ...current, [key]: { ...(current[key] || {}), [conclusion]: value } }));
+  }
+
+  /** 把弹窗里的编辑结果还原成后端可执行的 TableExportPlan 列表。 */
+  function planPayload() {
+    const payload = [];
+    for (const file of planState?.files || []) {
+      for (const table of file.tables || []) {
+        const plan = table.plan || {};
+        payload.push({
+          fileId: file.sourceFileId,
+          tableIndex: table.tableIndex,
+          strategy: plan.strategy,
+          conclusionCol: plan.conclusionCol,
+          remarkCol: plan.remarkCol,
+          checkboxCols: plan.checkboxCols || {},
+          valueMap: planEdits[`${file.sourceFileId}::${table.tableIndex}`] || plan.valueMap || {},
+          blankRemarkBehavior: plan.blankRemarkBehavior || 'leave_blank',
+          confidence: plan.confidence ?? 0,
+          reason: plan.reason || '',
+        });
+      }
+    }
+    return payload;
+  }
+
   async function downloadFormal() {
-    if (!canDownload || !exportCheck.valid || exporting) { return; }
+    if (!canDownload || !exportCheck.valid || exporting || !latest) { return; }
     setExporting(true);
     try {
-      const path = `/projects/${encodeURIComponent(project.id)}/snapshots/${encodeURIComponent(latest.id)}/annotated-export?wordInBody=true`;
-      const { blob, filename } = await api.download(path);
+      const { blob, filename, headers } = await api.download(`${exportPath}/annotated-export`, {
+        method: 'POST',
+        body: JSON.stringify({ wordInBody: true, plans: planPayload() }),
+      });
       downloadCraftBlob(blob, filename);
+      const receipt = parseExportSummary(headers?.get?.('X-Export-Summary'));
       onExported?.();
-      toast('已生成正式应答文档');
+      toast(receipt
+        ? `导出成功：自动打勾/填表 ${receipt.filledControl + receipt.filledText} 条，转批注 ${receipt.fallbackComments} 条`
+        : '已生成正式应答文档');
+      setAction(null);
     } catch (err) {
       console.error('下载正式导出文件失败', err);
       toast(`导出失败：${err.message}`, 'error');
@@ -172,7 +291,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
   }
   function snapshotTable(snapshot) { const priority=new Set(snapshot.unconfirmedComplyIds||[]),rows=[...(snapshot.rows||[])].sort((a,b)=>Number(priority.has(b.id))-Number(priority.has(a.id)));return <div className="table-wrap flow-snapshot-table"><BusinessTable className="data-table"><thead><tr><th>条款</th><th>客户要求</th><th>最终结论</th><th>冻结答复</th><th>人工确认</th><th>版本</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td>{r.clause}</td><td>{r.original}</td><td><Badge value={r.conclusion} /></td><td>{mergeAnswerConditions(r.draft, r.conditions)}</td><td>{priority.has(r.id)?'未人工确认 · 系统推荐Comply':r.status==='已确认'?'已人工确认':r.status}</td><td>V{r.version || 1}</td></tr>)}</tbody></BusinessTable></div>; }
 
-  const actionDialog = action && <Modal
+  const actionDialog = action && action !== 'export' && <Modal
     title={{ submit: '发起最终评审', approve: '通过本方最终评审', reject: '退回应答快照' }[action]}
     width={720} onClose={closeAction}
     footer={<>
@@ -210,7 +329,16 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
     </Field>
     {error && <p className="flow-error-inline" role="alert">{error}</p>}
   </Modal>;
-  if(launchOnly) { return actionDialog; }
+  const exportDialog = action === 'export' && <ExportPlanDialog
+    files={planState?.files}
+    loading={!!planState?.loading}
+    error={planState?.error}
+    edits={planEdits}
+    onChange={editPlanValue}
+    onConfirm={downloadFormal}
+    onClose={closeAction}
+    exporting={exporting} />;
+  if(launchOnly) { return <>{actionDialog}{exportDialog}</>; }
   return <div className="flow-page">
 
     <section className="panel">
@@ -219,7 +347,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
           <h2>条款结果预览</h2>
           <span className="muted flow-small">{exportCheck.valid ? '已批准快照' : '当前工作版本'} · {previewRows.length} 条</span>
         </div>
-        <UiButton className="btn btn-primary" disabled={!canDownload || !exportCheck.valid} loading={exporting} onClick={downloadFormal}>
+        <UiButton className="btn btn-primary" disabled={!canDownload || !exportCheck.valid} loading={exporting} onClick={openExportConfirm}>
           <Download size={16}/>导出文档
         </UiButton>
       </div>
@@ -240,6 +368,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
     </section>
     {detail && <Drawer title="应答快照 · 只读审批" width={1000} onClose={() => setDetailId(null)} footer={<><UiButton className="btn" onClick={() => setDetailId(null)}>关闭</UiButton>{detail.status === '审批中' && <><UiButton className="btn btn-danger" disabled={!canBusinessAction('snapshot',detail.id,'approve')} onClick={() => startAction('reject', detail.id)}>退回</UiButton><UiButton className="btn btn-primary" disabled={!canBusinessAction('snapshot',detail.id,'approve')} onClick={() => startAction('approve', detail.id)}>通过本方评审</UiButton></>}</>}><UnconfirmedComplyList frozen rows={(detail.rows||[]).filter(row=>detail.unconfirmedComplyIds?.includes(row.id))}/><div className="flow-detail-top"><div><span className="muted flow-small">固定快照编号</span><h3 className="flow-snapshot-id">{detail.id}</h3></div><Badge value={detail.status} /></div><dl className="flow-description"><dt>提交人 / 时间</dt><dd>{detail.createdBy} / {new Date(detail.createdAt).toLocaleString('zh-CN', { hour12: false })}</dd><dt>批准人</dt><dd>{detail.reviewedBy || '查看下方逐人评审记录'}</dd><dt>处理意见</dt><dd>{detail.reviewReason || detail.submissionReason || '—'}</dd><dt>外发附件</dt><dd>0 个；内部证据不自动作为对外附件</dd></dl><Notice type={detail.status === '已批准' && !validity(detail).valid ? 'warning' : 'info'}>{detail.stale ? '本轮快照已失效，请按当前人员与规则重新提交。' : detail.status === '已批准' ? validity(detail).message : '此处展示冻结快照，不随当前工作内容修改。当前身份：' + actorRole + '；SR与技术组均须通过。'}</Notice><FinalReviewProgress snapshot={detail} appState={appState}/><h4 className="flow-spaced">冻结应答内容（{detail.rows?.length || 0} 条）</h4>{snapshotTable(detail)}<h4 className="flow-spaced">审批与导出记录</h4><div className="flow-timeline">{(detail.history || []).map((entry, index) => <div className="flow-timeline-item" key={entry.id || index}><i /><strong>{entry.action}</strong><small>{entry.time} · {entry.actor}</small><p>{entry.reason}</p></div>)}{(detail.exports || []).map((record) => <div className="flow-timeline-item" key={record.id}><i /><strong>正式导出 CSV</strong><small>{record.createdAt} · {record.actor}</small><p>{record.filename}</p></div>)}</div></Drawer>}
     {actionDialog}
+    {exportDialog}
   </div>;
 }
 

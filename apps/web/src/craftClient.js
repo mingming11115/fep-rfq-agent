@@ -80,6 +80,9 @@ export function createCraftSaveQueue({reference,revision=0,persist=saveCraftRevi
       };
       const job=tail.then(run,run);tail=job.then(()=>{},()=>{});return job;
     },
+    syncRevision(nextRevision){
+      if(Number.isSafeInteger(nextRevision)&&nextRevision>=0) { currentRevision=nextRevision; }
+    },
     dispose(){alive=false;},
   };
 }
