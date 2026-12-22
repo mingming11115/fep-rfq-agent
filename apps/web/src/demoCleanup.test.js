@@ -19,10 +19,10 @@ test('presentation demo has one RFQ per stage and all fifteen processing-status 
   assert.deepEqual(next.projects.map(p => getProjectSummary(next, p.id, 'demo-sales').stage).sort(),
     ['待上传', '解析比对中', '评审确认中', '审批完成', '已导出'].sort());
   assert.deepEqual(responseCardStats(next.requirementsByProject['RFQ-001'], next.reviewsByProject['RFQ-001']),
-    {all: 15, pending: 5, confirmed: 5, waiting: 5});
-  for (const status of ['pending', 'waiting', 'confirmed'])
-    assert.deepEqual(selectResponseCards(next.requirementsByProject['RFQ-001'], next.reviewsByProject['RFQ-001'], {status}).map(row => row.conclusion).sort(),
-      ['Comply', '有条件 Comply', '不满足', '不适用', '待确认'].sort());
+    {all: 15, waiting: 5, ordinary: 10});
+  assert.deepEqual(selectResponseCards(next.requirementsByProject['RFQ-001'], next.reviewsByProject['RFQ-001'], {status: 'waiting'}).map(row => row.conclusion).sort(),
+    ['Comply', '有条件 Comply', '不满足', '不适用', '待确认'].sort());
+  assert.equal(selectResponseCards(next.requirementsByProject['RFQ-001'], next.reviewsByProject['RFQ-001'], {status: 'ordinary'}).length, 10);
   assert.equal(new Set(next.requirementsByProject['RFQ-001'].map(row => row.id)).size, 15);
   for (const row of next.requirementsByProject['RFQ-001'])
     assert.ok(next.documentsByProject['RFQ-001'].some(file => file.id === row.sourceFileId));
@@ -45,7 +45,7 @@ test('the previous three-response demo upgrades without losing edited replies or
   before.requirementsByProject[pid][0].draft = '保留现有人工答复';
   const next = reconcileTasks(cleanup.tidyDemoState(before));
   assert.deepEqual(responseCardStats(next.requirementsByProject[pid], next.reviewsByProject[pid]),
-    {all: 15, pending: 5, confirmed: 5, waiting: 5});
+    {all: 15, waiting: 5, ordinary: 10});
   assert.equal(next.requirementsByProject[pid].find(row => row.id === before.requirementsByProject[pid][0].id).draft, '保留现有人工答复');
   assert.deepEqual(next.snapshotsByProject['RFQ-002'], before.snapshotsByProject['RFQ-002']);
   assert.deepEqual(next.snapshotsByProject['RFQ-003'], before.snapshotsByProject['RFQ-003']);
@@ -68,19 +68,19 @@ test('the five-response demo expands every existing pair into the full matrix wi
   before.reviewsByProject[pid] = before.reviewsByProject[pid].filter(review => ids.includes(review.requirementId));
   before.requirementsByProject[pid][0].draft = '人工维护的现有应答';
   const next = reconcileTasks(cleanup.tidyDemoState(before));
-  for (const status of ['pending', 'waiting', 'confirmed'])
-    assert.deepEqual(selectResponseCards(next.requirementsByProject[pid], next.reviewsByProject[pid], {status}).map(row => row.conclusion).sort(),
-      ['Comply', '有条件 Comply', '不满足', '不适用', '待确认'].sort());
+  assert.deepEqual(selectResponseCards(next.requirementsByProject[pid], next.reviewsByProject[pid], {status: 'waiting'}).map(row => row.conclusion).sort(),
+    ['Comply', '有条件 Comply', '不满足', '不适用', '待确认'].sort());
+  assert.equal(selectResponseCards(next.requirementsByProject[pid], next.reviewsByProject[pid], {status: 'ordinary'}).length, 10);
   for (const row of before.requirementsByProject[pid])
     assert.deepEqual(next.requirementsByProject[pid].find(current => current.id === row.id), row);
   assert.deepEqual(cleanup.tidyDemoState(upgradePrototypeState(next, createDemoState())), next);
 });
 
-test('the reviewed pending-conclusion cell is synthetic and cannot bypass final-conclusion validation', () => {
+test('the reviewed pending-conclusion cell is synthetic and no longer blocks approval by database conclusion', () => {
   const next = cleanup.tidyDemoState(legacy());
-  const row = selectResponseCards(next.requirementsByProject['RFQ-001'], next.reviewsByProject['RFQ-001'], {status: 'confirmed'}).find(row => row.conclusion === '待确认');
+  const row = next.requirementsByProject['RFQ-001'].find(row => row.status === '已确认' && row.conclusion === '待确认');
   assert.equal(row?.sample, true);
-  assert.ok(getExportIssues([row], []).some(issue => /待确认不能作为最终处置/.test(issue.message)));
+  assert.deepEqual(getExportIssues([row], []), []);
   assert.throws(() => confirmRequirement(row), /待确认不能作为最终处置/);
 });
 

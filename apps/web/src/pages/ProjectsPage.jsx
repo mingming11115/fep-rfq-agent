@@ -109,7 +109,7 @@ export default function ProjectsPage({appState,route,navigate,sourceReparse,onCr
  </div>:<>
  {f.view==='cards'&&<div className="rfq-project-toolbar"><span className="muted">{rows.length} 个项目</span>{viewControl}</div>}<div ref={resultsRef} className="rfq-project-results">{f.view==='cards'?<div className="workspace-project-grid">{rows.map(project => {
   const summary = getProjectSummary(appState, project.id, appState.actorId);
-  const percent = summary.total ? Math.round(summary.confirmed / summary.total * 100) : 0;
+  const reviewingPercent = summary.total ? Math.round(summary.reviewing / summary.total * 100) : 0;
   const groupTitle = project.groupPath || (project.modelId
     ? [project.modelName, project.modelRevision].filter(Boolean).join(' · ')
     : '该 RFQ 尚未绑定目录');
@@ -129,11 +129,11 @@ export default function ProjectsPage({appState,route,navigate,sourceReparse,onCr
     </dl>
     <div className="rfq-project-card-progress">
       <div className="rfq-project-card-progress-label">
-        <span>确认进度</span>
-        <span>{summary.confirmed}/{summary.total}</span>
+        <span>条款评审</span>
+        <span>评审中 {summary.reviewing}/{summary.total}</span>
       </div>
-      <Progress percent={percent} size="small" showInfo={false} aria-label="确认进度"/>
-      <Typography.Text type="secondary">评审 {summary.reviews} · 重新确认 {summary.rechecks}</Typography.Text>
+      <Progress percent={reviewingPercent} size="small" showInfo={false} aria-label="条款评审进度"/>
+      <Typography.Text type="secondary">评审 {summary.reviews} · 待复核 {summary.rechecks}</Typography.Text>
     </div>
     <div className="workspace-card-actions">
       <UiButton className="btn btn-primary btn-sm" onClick={() => onOpenProject(project.id, isBuAdmin ? 'response' : 'continue')}>

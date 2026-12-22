@@ -14,8 +14,6 @@ import { getExportIssues, makeSnapshot, mergeAnswerConditions } from '../domain'
 import { answerRemark, normalizeResponseRemark } from '../responseFields';
 import { api } from '../authClient';
 import { downloadCraftBlob } from '../craftClient';
-import {getUnconfirmedComplyRows} from '../responseRecommendation';
-import UnconfirmedComplyList from '../components/UnconfirmedComplyList';
 import './workflow-pages.css';
 
 const uid = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -96,7 +94,6 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
   const documentIssues = [...unimportedParsed.map((r) => ({ id: `document-${r.id}`, label: `${r.clause} ${r.title}`, message: '解析条目尚未自动同步，请返回解析页完成同步' })), ...unfinishedFiles.map((f) => ({ id: `document-${f.id}`, label: f.name, message: f.status === '失败' ? `要求来源解析失败：${f.error || '请重试或补录'}` : `要求来源仍在${f.status}，请等待解析完成` }))];
   const exportIssues = getExportIssues(requirements, reviews, project.id);
   const issues = [...exportIssues, ...documentIssues, ...approvalConfigIssues];
-  const unconfirmedComply=getUnconfirmedComplyRows(requirements,project.id);
   const approvalScope={...(databaseBacked?{format:'mysql-business-v1',...(project.workVersion>1?{workVersion:project.workVersion}:{})}:{}),rows:requirements.map(normalizeResponseRemark),sourceVersions:(documentState?.files||[]).filter(f=>f.purpose==='要求来源').map(f=>`${f.id}:${f.version}`),configuration:{equipment:project.equipment,approvalConfig:effectiveApproval,personnel:getFinalReviewScope(appState,project.id)},template:activeTemplate,mapping,attachments:[]};
   useEffect(()=>{onExportScope?.(approvalScope);},[JSON.stringify(approvalScope)]);
   const signature = (rows) => JSON.stringify(rows.map((r) => ({ id: r.id, version: r.version, status: r.status, original: r.original, conclusion: r.conclusion, draft: mergeAnswerConditions(r.draft, r.conditions), evidence: r.evidence, remark: answerRemark(r), owner: r.owner })).sort((a, b) => a.id.localeCompare(b.id)));
@@ -109,7 +106,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
     const scope=databaseBacked?currentProjectScope(appState,project.id,snapshot):approvalScope;
     const scopeCheck=checkSnapshotValidity(snapshot,scope,latest);if(!scopeCheck.valid) { return {valid:false,message:scopeCheck.reasons.join('；')}; }
     if (signature(snapshot.rows || []) !== signature(requirements)) { return { valid: false, message: '当前工作内容或条目版本已变化，请重新提交新快照' }; }
-    if (exportIssues.length) { return { valid: false, message: '当前工作版本存在未确认内容或未关闭事项' }; }
+    if (exportIssues.length) { return { valid: false, message: '当前工作版本存在未关闭的评审事项' }; }
     return { valid: true, message: '与当前工作版本一致，可以正式导出' };
   }
   const exportCheck = validity(latest);
@@ -125,15 +122,17 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
   async function submitSnapshot() {
     if (savingSnapshot) { return; }
     if(!canSubmit) { return setError('当前身份无提交快照权限'); }
+    // 左侧 Word 批阅稿是唯一交付正文：提交审批前必须已保存，不能带未保存的手改进入快照。
+    if (window.__rfqOfficeUnsaved?.dirty) { setError('左侧 Word 批阅稿有未保存的修改，请先在左侧点击「保存批阅稿」（Ctrl/Cmd+S）后再提交审批。'); return; }
     if (issues.length) { setError(`当前仍有 ${issues.length} 个检查项未通过，请返回修正。`); return; }
     if (latest?.status==='审批中'&&!latest.stale&&latest.approvalFingerprint===snapshotFingerprint(approvalScope)) {
       setAction(null); setDetailId(latest.id); toast('当前版本已在最终评审中'); onSubmitted?.(latest.id); return;
     }
     const returned=latest?.status==='已退回'?latest:null;
-    const snapshot = { ...makeSnapshot(project.id, requirements, actorRole), ...(returned?{revisionOf:returned.id}:{}), approvalFingerprint:snapshotFingerprint(approvalScope),approvalScope:structuredClone(approvalScope),createdById:actorId,finalReview:structuredClone(finalReviewConfig.value),template: { ...activeTemplate }, mapping: { ...mapping }, approvalConfig: { ...effectiveApproval }, submissionReason: reason.trim() || '必需人工确认已完成，系统推荐Comply未人工确认项交由本轮评审核对', history: [{ id: uid('EVENT'), action: '提交快照审批', actor: actorRole, time: now(), reason: reason.trim() || '检查通过，冻结应答快照' }], attachments: [] };
+    const snapshot = { ...makeSnapshot(project.id, requirements, actorRole), ...(returned?{revisionOf:returned.id}:{}), approvalFingerprint:snapshotFingerprint(approvalScope),approvalScope:structuredClone(approvalScope),createdById:actorId,finalReview:structuredClone(finalReviewConfig.value),template: { ...activeTemplate }, mapping: { ...mapping }, approvalConfig: { ...effectiveApproval }, submissionReason: reason.trim() || '左侧 Word 批阅稿已保存并锁定，交由本轮评审核对', history: [{ id: uid('EVENT'), action: '提交快照审批', actor: actorRole, time: now(), reason: reason.trim() || '检查通过，冻结应答快照' }], attachments: [] };
     setSavingSnapshot(true);
     try { if (await onSnapshot(snapshot) === false) { return; } }
-    finally { setSavingSnapshot(false); } logEvent('提交快照审批', snapshot.id, `${requirements.length} 条要求；系统推荐Comply未人工确认 ${unconfirmedComply.length} 条`); toast('已冻结快照，等待指定SR与技术组评审'); setAction(null); setDetailId(snapshot.id); onSubmitted?.(snapshot.id);
+    finally { setSavingSnapshot(false); } logEvent('提交快照审批', snapshot.id, `${requirements.length} 条要求；已锁定左侧 Word 批阅稿版本`); toast('已冻结快照，等待指定SR与技术组评审'); setAction(null); setDetailId(snapshot.id); onSubmitted?.(snapshot.id);
   }
   async function reviewSnapshot() {
     if (savingSnapshot) { return; }
@@ -154,15 +153,21 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
     logEvent(label,current.id,reason);toast((saved.status || patch.status)==='已批准'?'SR与技术组已全部通过，可正式导出':(saved.status || patch.status)==='已退回'?'快照已退回，修改重提后需重新评审':'本人已通过，继续等待其他必需评审人');setAction(null);
   }
 
+  const exportPath = `/projects/${encodeURIComponent(project.id)}/snapshots/${encodeURIComponent(latest?.id || '')}`;
+
+  /** 正式导出：直接下载审批通过时锁定的左侧 Word 批阅稿，不再弹出表格识别策略弹窗。 */
   async function downloadFormal() {
-    if (!canDownload || !exportCheck.valid || exporting) { return; }
+    if (!canDownload || !exportCheck.valid || exporting || !latest) { return; }
+    setError('');
     setExporting(true);
     try {
-      const path = `/projects/${encodeURIComponent(project.id)}/snapshots/${encodeURIComponent(latest.id)}/annotated-export?wordInBody=true`;
-      const { blob, filename } = await api.download(path);
+      const { blob, filename } = await api.download(`${exportPath}/annotated-export`, {
+        method: 'POST',
+        body: JSON.stringify({ wordInBody: true }),
+      });
       downloadCraftBlob(blob, filename);
       onExported?.();
-      toast('已生成正式应答文档');
+      toast('已下载正式应答文档（审批时锁定的左侧 Word 批阅稿）');
     } catch (err) {
       console.error('下载正式导出文件失败', err);
       toast(`导出失败：${err.message}`, 'error');
@@ -172,7 +177,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
   }
   function snapshotTable(snapshot) { const priority=new Set(snapshot.unconfirmedComplyIds||[]),rows=[...(snapshot.rows||[])].sort((a,b)=>Number(priority.has(b.id))-Number(priority.has(a.id)));return <div className="table-wrap flow-snapshot-table"><BusinessTable className="data-table"><thead><tr><th>条款</th><th>客户要求</th><th>最终结论</th><th>冻结答复</th><th>人工确认</th><th>版本</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id}><td>{r.clause}</td><td>{r.original}</td><td><Badge value={r.conclusion} /></td><td>{mergeAnswerConditions(r.draft, r.conditions)}</td><td>{priority.has(r.id)?'未人工确认 · 系统推荐Comply':r.status==='已确认'?'已人工确认':r.status}</td><td>V{r.version || 1}</td></tr>)}</tbody></BusinessTable></div>; }
 
-  const actionDialog = action && <Modal
+  const actionDialog = action && action !== 'export' && <Modal
     title={{ submit: '发起最终评审', approve: '通过本方最终评审', reject: '退回应答快照' }[action]}
     width={720} onClose={closeAction}
     footer={<>
@@ -184,13 +189,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
       </UiButton>
     </>}>
     {action === 'submit' ? <>
-      <Notice type={unconfirmedComply.length ? 'warning' : 'info'}>
-        <strong>人工确认：</strong>{requirements.filter(row=>row.status==='已确认').length} / {requirements.length} 条已完成确认
-        {unconfirmedComply.length > 0
-          ? <>，其中 <strong>{unconfirmedComply.length} 条系统推荐 Comply 尚未逐条人工确认</strong>，将直接送评，由本轮评审人员重点核对。</>
-          : '。'}
-      </Notice>
-      <UnconfirmedComplyList rows={unconfirmedComply} onLocate={row=>locateIssue({id:row.id,route:{page:'response',requirementId:row.id,fileId:row.sourceFileId,sourceVersion:row.sourceVersion}})}/>
+      <Notice type="info">左侧 Word 批阅稿为唯一交付正文。提交会锁定当前已保存的批阅稿版本；请确保左侧修改已保存，评审与导出均以此版本为准，不再要求逐条确认。</Notice>
       <Notice type={issues.length ? 'warning' : 'info'}>{issues.length
         ? <>检查未通过，共 {issues.length} 个阻断项。修正后可再次提交。</>
         : <>检查通过，将冻结 {requirements.length} 条要求。提交后由指定 SR 与技术组按本轮规则评审。</>}</Notice>
@@ -210,7 +209,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
     </Field>
     {error && <p className="flow-error-inline" role="alert">{error}</p>}
   </Modal>;
-  if(launchOnly) { return actionDialog; }
+  if(launchOnly) { return <>{actionDialog}</>; }
   return <div className="flow-page">
 
     <section className="panel">
@@ -220,9 +219,10 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
           <span className="muted flow-small">{exportCheck.valid ? '已批准快照' : '当前工作版本'} · {previewRows.length} 条</span>
         </div>
         <UiButton className="btn btn-primary" disabled={!canDownload || !exportCheck.valid} loading={exporting} onClick={downloadFormal}>
-          <Download size={16}/>导出文档
+          <Download size={16}/>导出正式应答文档
         </UiButton>
       </div>
+      <Notice type="info">导出内容为审批通过时锁定的左侧 Word 批阅稿（保留全部手工排版与修改），不再重新回填覆盖格式。</Notice>
       {(!canDownload || !exportCheck.valid) && <Notice>{canDownload ? exportCheck.message : '正式文档仅由 SR 导出。'}</Notice>}
       {previewRows.length ? <>
         <div className="table-wrap"><BusinessTable className="data-table">
@@ -238,7 +238,7 @@ export function ExportPage({ project, requirements: projectRequirements = [], re
         <Pager count={previewRows.length} page={Math.min(page, Math.max(1, Math.ceil(previewRows.length / PREVIEW_PAGE_SIZE)))} pageSize={PREVIEW_PAGE_SIZE} onChange={setPage}/>
       </> : <NoRows title="暂无可预览条款">解析客户要求后可在这里查看条款结果。</NoRows>}
     </section>
-    {detail && <Drawer title="应答快照 · 只读审批" width={1000} onClose={() => setDetailId(null)} footer={<><UiButton className="btn" onClick={() => setDetailId(null)}>关闭</UiButton>{detail.status === '审批中' && <><UiButton className="btn btn-danger" disabled={!canBusinessAction('snapshot',detail.id,'approve')} onClick={() => startAction('reject', detail.id)}>退回</UiButton><UiButton className="btn btn-primary" disabled={!canBusinessAction('snapshot',detail.id,'approve')} onClick={() => startAction('approve', detail.id)}>通过本方评审</UiButton></>}</>}><UnconfirmedComplyList frozen rows={(detail.rows||[]).filter(row=>detail.unconfirmedComplyIds?.includes(row.id))}/><div className="flow-detail-top"><div><span className="muted flow-small">固定快照编号</span><h3 className="flow-snapshot-id">{detail.id}</h3></div><Badge value={detail.status} /></div><dl className="flow-description"><dt>提交人 / 时间</dt><dd>{detail.createdBy} / {new Date(detail.createdAt).toLocaleString('zh-CN', { hour12: false })}</dd><dt>批准人</dt><dd>{detail.reviewedBy || '查看下方逐人评审记录'}</dd><dt>处理意见</dt><dd>{detail.reviewReason || detail.submissionReason || '—'}</dd><dt>外发附件</dt><dd>0 个；内部证据不自动作为对外附件</dd></dl><Notice type={detail.status === '已批准' && !validity(detail).valid ? 'warning' : 'info'}>{detail.stale ? '本轮快照已失效，请按当前人员与规则重新提交。' : detail.status === '已批准' ? validity(detail).message : '此处展示冻结快照，不随当前工作内容修改。当前身份：' + actorRole + '；SR与技术组均须通过。'}</Notice><FinalReviewProgress snapshot={detail} appState={appState}/><h4 className="flow-spaced">冻结应答内容（{detail.rows?.length || 0} 条）</h4>{snapshotTable(detail)}<h4 className="flow-spaced">审批与导出记录</h4><div className="flow-timeline">{(detail.history || []).map((entry, index) => <div className="flow-timeline-item" key={entry.id || index}><i /><strong>{entry.action}</strong><small>{entry.time} · {entry.actor}</small><p>{entry.reason}</p></div>)}{(detail.exports || []).map((record) => <div className="flow-timeline-item" key={record.id}><i /><strong>正式导出 CSV</strong><small>{record.createdAt} · {record.actor}</small><p>{record.filename}</p></div>)}</div></Drawer>}
+    {detail && <Drawer title="应答快照 · 只读审批" width={1000} onClose={() => setDetailId(null)} footer={<><UiButton className="btn" onClick={() => setDetailId(null)}>关闭</UiButton>{detail.status === '审批中' && <><UiButton className="btn btn-danger" disabled={!canBusinessAction('snapshot',detail.id,'approve')} onClick={() => startAction('reject', detail.id)}>退回</UiButton><UiButton className="btn btn-primary" disabled={!canBusinessAction('snapshot',detail.id,'approve')} onClick={() => startAction('approve', detail.id)}>通过本方评审</UiButton></>}</>}><div className="flow-detail-top"><div><span className="muted flow-small">固定快照编号</span><h3 className="flow-snapshot-id">{detail.id}</h3></div><Badge value={detail.status} /></div><dl className="flow-description"><dt>提交人 / 时间</dt><dd>{detail.createdBy} / {new Date(detail.createdAt).toLocaleString('zh-CN', { hour12: false })}</dd><dt>批准人</dt><dd>{detail.reviewedBy || '查看下方逐人评审记录'}</dd><dt>处理意见</dt><dd>{detail.reviewReason || detail.submissionReason || '—'}</dd><dt>外发附件</dt><dd>0 个；内部证据不自动作为对外附件</dd></dl><Notice type={detail.status === '已批准' && !validity(detail).valid ? 'warning' : 'info'}>{detail.stale ? '本轮快照已失效，请按当前人员与规则重新提交。' : detail.status === '已批准' ? validity(detail).message : '此处展示冻结快照，不随当前工作内容修改。当前身份：' + actorRole + '；SR与技术组均须通过。'}</Notice><FinalReviewProgress snapshot={detail} appState={appState}/><h4 className="flow-spaced">冻结应答内容（{detail.rows?.length || 0} 条）</h4>{snapshotTable(detail)}<h4 className="flow-spaced">审批与导出记录</h4><div className="flow-timeline">{(detail.history || []).map((entry, index) => <div className="flow-timeline-item" key={entry.id || index}><i /><strong>{entry.action}</strong><small>{entry.time} · {entry.actor}</small><p>{entry.reason}</p></div>)}{(detail.exports || []).map((record) => <div className="flow-timeline-item" key={record.id}><i /><strong>正式导出 CSV</strong><small>{record.createdAt} · {record.actor}</small><p>{record.filename}</p></div>)}</div></Drawer>}
     {actionDialog}
   </div>;
 }

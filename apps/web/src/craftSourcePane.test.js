@@ -75,10 +75,20 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     // Vite's public directory does not resolve a directory URL to its index:
     // it returns the RFQ SPA shell, which never sends the editor ready message.
     assert.equal(new URL(frame.src).pathname,'/craft-editors/wordcraft-classic/index.html');
-    assert.equal(container.querySelector('[data-count]')?.textContent,'0 条批注');
+    assert.equal(container.querySelector('.review-tools [data-count]'),null,'the margin-comment summary and arrows are removed');
+    assert.equal(container.querySelector('.review-tools [aria-label="上一条批注"]'),null);
+    assert.equal(container.querySelector('.review-tools [aria-label="下一条批注"]'),null);
     assert.equal(Boolean(container.querySelector('.office-savebar')),false,'the bottom file operation row is removed');
     for(const label of ['重开保存稿','原件','批阅版','保存原文'])assert.ok(![...container.querySelectorAll('button')].some(button=>button.textContent===label),label);
     const header=container.querySelector('[aria-label="文档工具栏"]');assert.ok(header);
+    const hideComments=container.querySelector('[aria-label="隐藏批注"]');assert.ok(hideComments,'the toolbar exposes a hide-comments toggle');
+    await act(async()=>{hideComments.click();});
+    assert.ok(container.querySelector('.office-source').classList.contains('craft-comments-hidden'));
+    const showComments=container.querySelector('[aria-label="显示批注"]');assert.ok(showComments);
+    assert.equal(showComments.getAttribute('aria-pressed'),'true');
+    await act(async()=>{showComments.click();});
+    assert.ok(!container.querySelector('.office-source').classList.contains('craft-comments-hidden'));
+    assert.ok(container.querySelector('[aria-label="隐藏批注"]'));
     assert.equal(header.querySelectorAll('[aria-label="应答来源文件"]').length,1);
     assert.ok(!header.textContent.includes('real.docx'),'the native file title does not duplicate the selected source');
     assert.match(header.textContent,/V1/);
@@ -107,7 +117,7 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     assert.equal(window.__rfqOfficeUnsaved.dirty,false);
     assert.equal(new URL(frame.src).searchParams.get('tools'),'host');
     assert.equal(container.querySelector('[aria-label="编辑工具"]'),null,'RFQ review has no editor tools entry');
-    const locateButton=header.querySelector('[aria-label="定位当前条款"]');assert.ok(locateButton,'locating is available in the top toolbar');
+    assert.equal(header.querySelector('[aria-label="定位当前条款"]'),null,'the top toolbar no longer has a locate-current-clause button');
     await act(async()=>{setLocation('matched','R');await settle();});
     assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched');
     assert.equal(container.querySelector('.office-clause-status button'),null,'successful feedback has no duplicate locate button');
@@ -115,10 +125,6 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     await act(async()=>{emit('reviewState',{payload:JSON.stringify({...snapshot(),clip:{x:2,y:3,w:100,h:100}})});await settle();});
     await advance(999);assert.ok(container.querySelector('.office-clause-status'),'success remains visible before 2 seconds');
     await advance(1);assert.equal(Boolean(container.querySelector('.office-clause-status')),false,'unrelated state updates do not extend success');
-    await act(async()=>{locateButton.click();await settle();});
-    assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched','repeated successful locate shows feedback again');
-    await advance(1999);assert.ok(container.querySelector('.office-clause-status'));
-    await advance(1);assert.equal(Boolean(container.querySelector('.office-clause-status')),false);
     await act(async()=>{container.querySelector('[data-response-note="R"] .wc-note-body').click();await settle();});
     assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched','clicking the already-selected advice explicitly locates and restores feedback');
     await advance(2000);assert.equal(Boolean(container.querySelector('.office-clause-status')),false);
@@ -133,8 +139,8 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     holdLocate();
     await act(async()=>{noticeAction('重新定位').click();await settle();});assert.equal(locateCount(),beforeRetry+1);
     assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'unsupported','warning stays visible while retry is pending');
-    assert.equal(noticeAction('重新定位').disabled,true);assert.equal(locateButton.disabled,true);
-    await act(async()=>{releaseLocate();await settle();});assert.equal(locateButton.disabled,false);
+    assert.equal(noticeAction('重新定位').disabled,true);
+    await act(async()=>{releaseLocate();await settle();});assert.equal(noticeAction('重新定位').disabled,false);
     assert.equal(container.querySelector('iframe'),frame);assert.equal(saves.length,0);assert.equal(window.__rfqOfficeUnsaved.dirty,false);
     await act(async()=>{setLocation('matched','OTHER');await settle();});
     assert.equal(Boolean(container.querySelector('.office-clause-status')),false,'another clause cannot provide the current success');
@@ -156,7 +162,7 @@ test('project source pane opens the Word/PDF HTML entry, leaves loading after ha
     assert.ok(!container.querySelector('.office-loading'));
     await advance(1000);assert.equal(container.querySelector('.office-clause-status')?.dataset.clauseStatus,'matched','the previous clause timer cannot clear the next clause feedback');
     await advance(1000);assert.equal(Boolean(container.querySelector('.office-clause-status')),false);
-    holdLocate();await act(async()=>{locateButton.click();await settle();});
+    holdLocate();await act(async()=>{container.querySelector('[data-response-note="R2"] .wc-note-body').click();await settle();});
     await renderRow('R');
     assert.equal(Boolean(container.querySelector('.office-clause-status')),false,'the next clause waits for its own native confirmation');
     await act(async()=>{setLocation('matched','R');await settle();});await advance(1000);

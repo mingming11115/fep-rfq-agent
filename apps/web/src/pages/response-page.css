@@ -24,5 +24,7 @@
 .match-deviation-library-name { font-size: 13px; color: #434343; }
 .match-deviation-library .ant-tag { margin-inline-end: 0; }
 @media(max-width:520px){.match-deviation-libraries{grid-template-columns:1fr}}
-.response-confirmation-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.response-confirmation-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
 .response-confirmation-meta .ant-tag { margin: 0; }
+.match-candidate-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 4px; }
+.response-advice-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}.response-advice-heading h3{margin:0}.response-write-btn{flex-shrink:0;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.response-write-btn:disabled{opacity:.55}

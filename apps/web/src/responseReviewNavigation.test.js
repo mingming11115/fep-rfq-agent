@@ -29,7 +29,7 @@ test('opening a problem record shows the review in a drawer and preserves edits 
     assert.equal(node.querySelector('[role="dialog"]'),null,'the review is outside the response card');
     const note=panel().querySelector('textarea[aria-label="本人评审意见"]');
     await act(async()=>{Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(note,'Checked the evidence');note.dispatchEvent(new window.Event('input',{bubbles:true}));await settle();});
-    await click('处理本人评审');
+    await click('查看事项');
     assert.equal(panel().querySelector('textarea[aria-label="本人评审意见"]'),note,'repeated clicks keep the same editor');
     assert.equal(note.value,'Checked the evidence');assert.ok(!document.body.textContent.includes('评审内容尚未保存'),'focusing the current review does not trigger a leave guard');
     await click('确认本人评审');await render();

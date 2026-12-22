@@ -41,15 +41,7 @@ for(const role of ['SR','最终审批人'])test(`${role} uses two sections and p
   try{
     await render();assert.deepEqual([...node.querySelectorAll('[aria-label="RFQ 详情分区"] [role="tab"]')].map(item=>item.textContent),['应答','操作记录']);
     const responseState=()=>node.querySelector('[aria-label="应答保存状态"]');assert.equal(responseState(),null);
-    assert.ok(button('项目信息'));assert.equal(refs().open,false);await click(refs().querySelector('summary'));
-    assert.ok(refs().textContent.includes('模型结论：满足'));
-    const originalRoute=props.route;
-    for(const override of [{sourceVersion:'0'},{fileId:'HISTORIC-FILE'}]){
-      props={...props,route:{...originalRoute,...override}};await render();assert.equal(refs().open,false,'changing the displayed source scope resets the reference disclosure');
-      await click(refs().querySelector('summary'));assert.equal(refs().querySelector('textarea'),null);
-      props={...props,route:originalRoute};await render();assert.equal(refs().open,false);await click(refs().querySelector('summary'));
-    }
-    assert.equal(refs().querySelector('[aria-label="本条关联证据"]'),null,'关联证据不再展示在 AI 建议区');assert.equal(refs().querySelector('textarea'),null);
+    assert.ok(button('项目信息'));assert.equal(refs(),null,'冗余的 AI 建议折叠区已移除');
     const frame=node.querySelector('iframe');await click(button('项目信息'));assert.ok(drawer().classList.contains('ant-drawer-open'));
     const projectName=inputByLabel('项目名称',drawer());assert.equal(projectName.disabled,role!=='SR');
     if(role==='SR') { await type(projectName,'Changed project'); }
@@ -61,157 +53,44 @@ for(const role of ['SR','最终审批人'])test(`${role} uses two sections and p
     }else { assert.equal(button('保存项目设置',drawer()),undefined); }
     await click(drawer().querySelector('.ant-drawer-close'));
     await click(button('操作记录'));assert.ok(node.querySelector('.detail-activity'));assert.equal(node.querySelector('.annotation-panel'),null);await click(button('应答'));assert.equal(node.querySelector('.detail-clause-content').style.display,'flex','response can reopen on the same route');
-    await click(button('下一条')||node.querySelector('button[aria-label="下一条"]'));assert.equal(refs().open,false,'a different clause starts with references collapsed');
+    await click(button('下一条')||node.querySelector('button[aria-label="下一条"]'));assert.equal(refs(),null);
     props={...props,route:{...props.route,page:'settings'},requirements:[]};await render();assert.ok(drawer().classList.contains('ant-drawer-open'),'legacy settings links open information even with no clauses');
     assert.deepEqual([...node.querySelectorAll('[aria-label="RFQ 详情分区"] [role="tab"]')].map(item=>item.textContent),['应答','操作记录']);assert.ok(node.textContent.includes('应答项尚未生成'));
     props={...props,project:{...props.project,id:'Q',name:'Another project'},route:{page:'response',projectId:'Q'}};await render();await click(button('项目信息'));assert.equal(inputByLabel('项目名称',drawer()).value,'Another project','project changes cannot inherit the previous form draft');
   }finally{await h.close();}
 });
 
-test('batch confirmation confirms every selected clause as Comply and retains failed selections',async()=>{
-  const h=await harness('direct-batch'),{ResponsePage,node,root,settle,click}=h;
-  const confirmations=[];
-  const row={id:'R1',projectId:'P',sourceFileId:'F',source:'Customer.docx',sourceVersion:'1',clause:'1.1',title:'First clause',original:'Source',conclusion:'Comply',draft:'Answer',status:'待确认',matchLevel:'standard',score:95,version:1};
-  let props={project:{id:'P',name:'Project',buId:'BU'},requirements:[row,{...row,id:'R2',clause:'1.2',title:'Low confidence',score:60},{...row,id:'R3',clause:'1.3',title:'Rejected save'},{...row,id:'R4',sourceFileId:'OTHER',source:'Other.docx',title:'Other file'}],reviews:[],route:{page:'response',projectId:'P',requirementId:'R1',fileId:'F',sourceVersion:'1'},appState:{accountsById:{},commentsByProject:{},membersByProject:{},audit:[]},actorRole:'SR',actorId:'actor',canBusinessAction:()=>true,onAppUpdate:()=>{},navigate:()=>{},toast:()=>{},logEvent:()=>{}};
-  function paint(){root.render(React.createElement(ResponsePage,{...props,onConfirm:(id,version,patch)=>{
-    confirmations.push([id,version,patch]);
-    if(id==='R3') { return false; }
-    props={...props,requirements:props.requirements.map(item=>item.id===id?{...item,status:'已确认',conclusion:'Comply'}:item)};paint();return true;
-  }}));}
-  try{
-    await act(async()=>{paint();await settle();});
-    await click(node.querySelector('[aria-label="展开文档目录"]'));
-    await click(node.querySelector('[aria-label="全选当前筛选条款"]'));
-    await click([...node.querySelectorAll('.detail-outline-footer button')].find(button=>button.textContent.includes('批量确认')));
-    assert.deepEqual(confirmations.map(([id,version])=>[id,version]),[['R1',1],['R2',1],['R3',1]],'one click submits every selected clause in the current file');
-    assert.ok(confirmations.every(([, ,patch])=>patch.conclusion==='Comply'),'every batch confirmation forces Comply');
-    const result=document.querySelector('.ant-modal');
-    assert.ok(result.textContent.includes('批量确认结果'));
-    assert.ok(result.textContent.includes('已按 Comply 确认成功 2 条，确认失败 1 条'));
-    assert.ok(!result.textContent.includes('不符合标准回复相似度'));
-    const checked=title=>node.querySelector(`[aria-label="选择条款 ${title}"]`).checked;
-    assert.equal(checked('1.1 First clause'),false);
-    assert.equal(checked('1.2 Low confidence'),false);
-    assert.equal(checked('1.3 Rejected save'),true);
-    await click([...result.querySelectorAll('button')].find(button=>button.textContent.replace(/\s/g,'')==='完成'));
-    // Happy DOM does not emit the browser's CSS animation-end event.
-    await act(async()=>{result.dispatchEvent(new h.window.Event('animationend',{bubbles:true}));});
-    assert.equal(Boolean(document.querySelector('.ant-modal')),false,'finishing closes the batch result dialog');
-    assert.equal(confirmations.length,3,'finishing does not repeat any confirmation');
-  }finally{await h.close();}
-});
-
-test('SR batch selection skips clauses assigned to another confirmer',async()=>{
-  const h=await harness('batch-assignee'),{ResponsePage,node,root,settle,click}=h;
-  const base={projectId:'P',sourceFileId:'F',source:'Customer.docx',sourceVersion:'1',original:'Source',
-    conclusion:'Comply',draft:'Answer',status:'待确认',matchLevel:'none',score:0,version:1,backendVersion:0};
-  const rows=[
-    {...base,id:'R1',clause:'1.1',title:'Mine',confirmationAssigneeId:'sr',confirmationAssignmentSource:'explicit'},
-    {...base,id:'R2',clause:'1.2',title:'Tech owned',confirmationAssigneeId:'tech',confirmationAssignmentSource:'explicit'},
-  ];
-  const appState={dataSource:'mysql',accountsById:{sr:{enabled:true},tech:{enabled:true}},
-    businessUnits:[{id:'BU'}],buPersonnelByBuId:{BU:[{userId:'sr',roles:['SR'],enabled:true,canConfirm:true},{userId:'tech',roles:['技术'],enabled:true,canConfirm:true}]},
-    projects:[{id:'P',buId:'BU',participantIds:['sr','tech'],defaultConfirmationAssigneeId:'sr'}],
-    requirementsByProject:{P:rows},reviewsByProject:{P:[]},commentsByProject:{},membersByProject:{},audit:[]};
-  const confirmations=[];
-  const props={project:appState.projects[0],requirements:rows,reviews:[],
-    route:{page:'response',projectId:'P',requirementId:'R1',fileId:'F',sourceVersion:'1'},appState,
-    actorRole:'SR',actorId:'sr',canBusinessAction:()=>true,onAppUpdate:()=>{},navigate:()=>{},toast:()=>{},logEvent:()=>{},
-    onConfirm:async id=>{confirmations.push(id);return true;}};
-  try{
-    await act(async()=>{root.render(React.createElement(ResponsePage,props));await settle();});
-    await click(node.querySelector('[aria-label="展开文档目录"]'));
-    const mine=node.querySelector('[aria-label="选择条款 1.1 Mine"]');
-    const tech=node.querySelector('[aria-label="选择条款 1.2 Tech owned"]');
-    assert.equal(tech.disabled,true,'SR cannot select a clause assigned to a technical confirmer');
-    await click(node.querySelector('[aria-label="全选当前筛选条款"]'));
-    assert.equal(mine.checked,true);
-    assert.equal(tech.checked,false);
-    const batch=[...node.querySelectorAll('.detail-outline-footer button')].find(button=>button.textContent.includes('批量确认'));
-    assert.equal(batch.disabled,false);
-    await click(batch);
-    assert.deepEqual(confirmations,['R1'],'batch confirmation skips rows the SR cannot confirm');
-  }finally{await h.close();}
-});
-
-test('MySQL batch confirms every selected clause as Comply',async t=>{
-  const h=await harness('mysql-batch'),{ResponsePage,node,root,settle,click}=h;
-  const row={id:'R1',projectId:'P',sourceFileId:'F',source:'Customer.docx',sourceVersion:'V1.0',
-    clause:'1.1',title:'Prefilled clause',original:'Source',conclusion:'',draft:'',conditions:'',evidence:'',
-    status:'待确认',matchLevel:'none',score:0,version:1,backendVersion:0};
-  const saved={...row,clause:'1.2',title:'Saved clause',conclusion:'Comply',draft:'Standard answer',evidence:'S1 · v1'};
-  let requirements=[row,{...saved,id:'R2'},{...saved,id:'R3',clause:'1.3',title:'Unverified conditions',conditions:'Option A'},
-    {...saved,id:'R4',clause:'1.4',title:'Conditional answer',conclusion:'有条件 Comply'},
-    {...saved,id:'R5',clause:'1.5',title:'Open review'},
-    {...saved,id:'R6',clause:'1.6',title:'Already adopted',matchReference:{library:'standard_reply',runId:'RUN-R6',candidateId:'S1',version:1}},
-    {...row,id:'R7',clause:'1.7',title:'Conclusion only',conclusion:'Comply'}];
-  const reviews=[{id:'V1',requirementId:'R5',kind:'review',status:'待处理'}];
-  let props={project:{id:'P',name:'Project',buId:'BU'},reviews,route:{page:'response',projectId:'P',requirementId:'R1',fileId:'F',sourceVersion:'V1.0'},
-    appState:{dataSource:'mysql',accountsById:{},commentsByProject:{},membersByProject:{}},
-    actorRole:'SR',actorId:'actor',canBusinessAction:()=>true,onAppUpdate:()=>{},navigate:()=>{},toast:()=>{}};
-  const writes=[];
-  t.mock.method(globalThis,'fetch',async (url,options)=>{
-    const [,id,action]=url.match(/\/requirements\/(R\d+)\/(match-result|response\/confirm)$/) || [];
-    if(action==='match-result') {
-      const candidate={id:'S1',version:1,businessSimilarity:0.95,answer:'Standard answer',
-        conditions:id==='R3'?'Option A':'',conditionStatus:id==='R3'?'unverified':'not_specified'};
-      return Response.json({code:0,data:{runId:`RUN-${id}`,status:'completed',sourceRequirementVersion:0,
-        result:{matchedLibrary:'standard_reply',conclusion:'待确认',stages:{standard_reply:{status:'hit',candidates:[candidate]}}}}});
-    }
-    if(action==='response/confirm') {
-      const body=JSON.parse(options.body);
-      writes.push({id,...body});
-      const current=requirements.find(item=>item.id===id);
-      return Response.json({code:0,data:{...current,...body.patch,status:'已确认',version:current.version+1}});
-    }
-    return Response.json({code:0,data:null});
-  });
-  function paint(){root.render(React.createElement(ResponsePage,{...props,requirements,onConfirm:async (id,version,patch,choice)=>{
-    const current=requirements.find(item=>item.id===id);
-    assert.equal(version,current.version);
-    const saved=await writeResponse(current,patch,true,undefined,choice);
-    requirements=requirements.map(item=>item.id===id?saved:item);
-    paint();
-    return true;
-  }}));}
-  const batchButton=()=>[...node.querySelectorAll('.detail-outline-footer button')].find(button=>button.textContent.includes('批量确认'));
-  const field=label=>node.querySelector(`.response-form [aria-label="${label}"]`);
-  const resultRow=(dialog,title)=>[...dialog.querySelectorAll('tbody tr')].find(item=>item.textContent.includes(title));
-  try{
-    await act(async()=>{paint();await settle();});
-    await click(node.querySelector('[aria-label="展开文档目录"]'));
-    await click(node.querySelector('[aria-label="全选当前筛选条款"]'));
-    assert.equal(batchButton().disabled,false,'prefill must not disable the whole batch');
-    await click(batchButton());
-    assert.deepEqual(writes.map(({id,version,sourceVersion})=>({id,version,sourceVersion})),
-      ['R1','R2','R3','R4','R5','R6','R7'].map(id=>({id,version:1,sourceVersion:0})));
-    assert.ok(writes.every(write=>write.patch.conclusion==='Comply'),'every batch write forces Comply');
-    assert.equal(writes.find(write=>write.id==='R1').patch.draft,'Standard answer','unsaved prefilled answer is carried into the batch confirmation');
-    const result=document.querySelector('.ant-modal');
-    assert.ok(result.textContent.includes('已按 Comply 确认成功 7 条，确认失败 0 条'));
-    for(const title of ['Prefilled clause','Saved clause','Unverified conditions','Conditional answer','Open review','Already adopted','Conclusion only']) {
-      assert.match(resultRow(result,title).textContent,/已确认.*确认成功/,title);
-    }
-    assert.ok(!result.textContent.includes('已排除'));
-    await click([...result.querySelectorAll('button')].find(button=>button.textContent.replace(/\s/g,'')==='完成'));
-    await act(async()=>{result.dispatchEvent(new h.window.Event('animationend',{bubbles:true}));});
-    assert.equal(writes.length,7,'finishing does not resubmit any confirmation');
-    requirements=[...requirements,{...row,id:'R8',clause:'1.8',title:'Form control',status:'待确认',version:1}];
-    props={...props,route:{...props.route,requirementId:'R8'}};
-    await act(async()=>{paint();await settle();});
+test('MySQL response card keeps a single-line reply field and drops manual evidence and condition inputs', async t => {
+  const h = await harness('mysql-form'), { ResponsePage, node, root, settle, click } = h;
+  const row = { id: 'R1', projectId: 'P', sourceFileId: 'F', source: 'Customer.docx', sourceVersion: 'V1.0',
+    clause: '1.1', title: 'Prefilled clause', original: 'Source', conclusion: '', draft: '', conditions: '', evidence: '',
+    status: '待确认', matchLevel: 'none', score: 0, version: 1, backendVersion: 0 };
+  const requirements = [row];
+  const field = label => node.querySelector(`.response-form [aria-label="${label}"]`);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 0, data: null }));
+  try {
+    await act(async () => {
+      root.render(React.createElement(ResponsePage, {
+        project: { id: 'P', name: 'Project', buId: 'BU' }, requirements, reviews: [],
+        route: { page: 'response', projectId: 'P', requirementId: 'R1', fileId: 'F', sourceVersion: 'V1.0' },
+        appState: { dataSource: 'mysql', accountsById: {}, commentsByProject: {}, membersByProject: {} },
+        actorRole: 'SR', actorId: 'actor', canBusinessAction: () => true, onAppUpdate: () => {}, navigate: () => {}, toast: () => {},
+      }));
+      await settle();
+    });
     await click(node.querySelector('[aria-label="应答结论"] input[value="Comply"]'));
     assert.equal(field('备注')?.tagName, 'INPUT');
-    for (const label of ['适用条件','应答依据']) { assert.ok(!field(label),`${label} is hidden for Comply`); }
+    for (const label of ['适用条件', '应答依据']) { assert.ok(!field(label), `${label} is hidden for Comply`); }
     await click(node.querySelector('[aria-label="应答结论"] input[value="有条件 Comply"]'));
     assert.equal(node.querySelector('section[aria-label="应答话术"]'), null, '应答话术 section is removed');
     assert.equal(field('备注')?.tagName, 'INPUT');
     assert.equal(node.querySelector('.response-current-card [aria-label="应答依据"]'), null,
       'the response card has no manual evidence input');
     assert.equal(field('适用条件'), null, 'conditions belong in the answer text');
-  }finally{await h.close();}
+  } finally { await h.close(); }
 });
 
-test('the single response conclusion prefills a clear AI recommendation and submits the human selection', async t => {
+test('the single response conclusion prefills a clear AI recommendation and exposes an explicit write-to-Word action', async t => {
   const h = await harness('combined-conclusion');
   const row = {
     id: 'R1', projectId: 'P', sourceFileId: 'F', source: 'Customer.docx', sourceVersion: '1',
@@ -264,12 +143,10 @@ test('the single response conclusion prefills a clear AI recommendation and subm
     });
     assert.equal(selected(), '有条件 Comply');
     assert.equal(h.node.querySelectorAll('[aria-label="应答结论"]').length, 1);
-    assert.match(h.node.querySelector('.response-reference-details summary').textContent, /AI 建议.*有条件/);
+    assert.equal(h.node.querySelector('.response-reference-details'), null, '冗余的 AI 建议折叠区已移除');
     assert.equal(h.node.querySelector('textarea[aria-label="应答内容"]'), null, 'the wording textarea is removed');
     assert.equal(h.node.querySelector('[aria-label="应答话术"]'), null, '应答话术 section is removed');
     assert.equal(Boolean(h.node.querySelector('[aria-label="应答依据"]')), false);
-    await h.click(h.node.querySelector('.response-reference-details summary'));
-    assert.match(h.node.querySelector('.response-reference-body [role="note"]').textContent, /模型结论：有条件 Comply/);
     assert.equal(h.node.querySelector('.response-answer-fields [aria-label="证据"]'), null);
     const matchPanel = () => h.node.querySelector('[aria-label="知识库比对"]');
     assert.ok([...matchPanel().querySelectorAll('button')].some(button => button.textContent.includes('重新比对')),
@@ -300,14 +177,12 @@ test('the single response conclusion prefills a clear AI recommendation and subm
     }
     assert.equal(selected(), 'Comply');
     await h.type(reply(), 'Comply，使用客户提供的校准件');
-    assert.match(h.node.querySelector('.response-reference-details summary').textContent, /有条件/);
-    await h.click([...h.node.querySelectorAll('button')].find(button => button.textContent === '确认本条'));
-    assert.equal(confirmations[0][2].conclusion, 'Comply');
-    assert.equal(confirmations[0][2].draft, 'Comply，使用客户提供的校准件');
-    assert.equal(confirmations[0][2].remark, '', 'the external reply stays separate from internal remarks');
-    assert.equal(confirmations[0][2].evidence, '能力比对 RUN-1');
-    assert.deepEqual(confirmations[0][3], { matchRunId: 'RUN-1', candidateId: 'capability' });
+    const writeButton = () => [...h.node.querySelectorAll('button')].find(button => button.textContent === '写入左侧 Word');
+    assert.ok(writeButton(), '右侧提供「写入左侧 Word」显式单向写入按钮');
+    assert.equal(writeButton().disabled, false, '选择结论并填写备注后可写入左侧 Word');
+    assert.equal(confirmations.length, 0, '切换结论和填写备注不会自动提交或写回左侧 Word');
 
+    await next();
     assert.equal(selected(), '不适用', 'a saved human conclusion takes priority');
     assert.equal(reply().value, '范围外 客户已确认', 'a saved multiline reply remains readable in one line');
     await next();
@@ -359,20 +234,20 @@ test('比对未产出结论时知识比对偏离不置灰应答结论与草稿',
     assert.equal(radios.length, 4);
     assert.ok(radios.every(radio => !radio.disabled), '偏离未关闭时应答结论仍可选择');
     assert.equal(node.querySelector('[aria-label="应答结论"] input:checked'), null, '未产出结论时没有默认选中项');
-    assert.equal(button('确认本条')?.disabled, false, '登记型偏离只展示，不应禁用确认按钮');
+    assert.equal(button('写入左侧 Word')?.disabled, true, '未选结论且备注为空时写入左侧 Word 禁用');
     await click(node.querySelector('[aria-label="应答结论"] input[value="Comply"]'));
     assert.equal(node.querySelector('[aria-label="应答结论"] input:checked')?.value, 'Comply');
-    assert.equal(button('保存草稿')?.disabled, false, '偏离未关闭时仍可保存草稿');
-    assert.equal(writes.length, 0, '未点击保存时不写入');
+    assert.equal(button('写入左侧 Word')?.disabled, false, '选择结论后可写入左侧 Word');
+    assert.equal(writes.length, 0, '未点击写入左侧 Word 时不写入数据库');
   } finally { globalThis.fetch = originalFetch; await h.close(); }
 });
 
-test('folded references do not reveal denied or failed candidate evidence',async()=>{
+test('assessment panel does not reveal denied or failed candidate evidence',async()=>{
   const h=await harness('restricted');
   try{
     for(const retrieval of ['denied','failed']){
       await act(async()=>{h.root.render(React.createElement(h.AssessmentPanel,{project:{id:'P'},row:{id:'R',original:'Source',matchLevel:'standard',score:95},suggestion:{conclusion:'Comply',evidence:'RESTRICTED CANDIDATE',version:'SECRET-V2'},retrieval}));await h.settle();});
-      const details=h.node.querySelector('.response-reference-details');assert.ok(details);await h.click(details.querySelector('summary'));assert.ok(!h.node.textContent.includes('RESTRICTED CANDIDATE'));assert.ok(!h.node.textContent.includes('SECRET-V2'));
+      assert.ok(!h.node.textContent.includes('RESTRICTED CANDIDATE'));assert.ok(!h.node.textContent.includes('SECRET-V2'));
     }
   }finally{await h.close();}
 });
@@ -425,13 +300,16 @@ test('only mine scopes response navigation to the current account assignments',a
   assert.equal(filter().checked,false);
   assert.equal(title(),'Other confirmer');
   await click(node.querySelector('[aria-label="展开文档目录"]'));
+  const directoryTab=name=>[...node.querySelectorAll('.detail-outline [role="tab"]')].find(tab=>tab.textContent===name);
+  assert.equal(directoryTab('文档目录').getAttribute('aria-selected'),'true','the directory opens on the document outline by default');
+  await click(directoryTab('条款'));
   const directoryRow=label=>node.querySelector(`[aria-label="选择条款 ${label}"]`);
   await click(directoryRow('1 Other confirmer'));
   await click(filter());
   assert.equal(title(),'My confirmation');
   assert.equal(directoryRow('1 Other confirmer'),null);
   assert.ok(directoryRow('2 My confirmation'));
-  assert.equal([...node.querySelectorAll('.detail-outline-footer button')].find(button=>button.textContent.includes('批量确认')).disabled,true);
+  assert.equal([...node.querySelectorAll('.detail-outline-footer button')].find(button=>button.textContent.includes('批量确认')),undefined,'目录不再提供批量确认');
   await click(activityTab);
   assert.equal(filter().disabled,true);
   await click(filter().closest('label'));
